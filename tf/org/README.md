@@ -2,8 +2,9 @@
 
 The organization's repositories and their settings. `repositories.tf` lists every
 repository with its profile; a profile is a module under `modules/` (`crate`: the GitHub
-part of the one-time setup for a new crate). Adding a repository to the list creates it
-with its profile's settings.
+part of the one-time setup for a new crate) built on `modules/repository`, the settings
+every repository shares. Adding a repository to the list creates it with its profile's
+settings; changing `modules/repository` changes every repository.
 
 The state is in the bucket from `../bootstrap`, under `github.tfstate`.
 
