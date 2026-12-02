@@ -8,6 +8,13 @@ variable "description" {
   type        = string
 }
 
+variable "homepage" {
+  description = "Repository homepage URL."
+  type        = string
+  default     = "https://ashlar-display.org"
+  nullable    = false
+}
+
 variable "topics" {
   description = "Repository topics."
   type        = list(string)
@@ -17,6 +24,7 @@ variable "required_checks" {
   description = "Status checks required on develop (the \"Develop CI\" ruleset)."
   type        = list(string)
   default     = ["Test", "MSRV", "Coverage"]
+  nullable    = false
 }
 
 variable "release_reviewer" {

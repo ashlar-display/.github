@@ -15,10 +15,11 @@ locals {
 }
 
 resource "github_repository" "this" {
-  name        = var.name
-  description = var.description
-  topics      = var.topics
-  visibility  = "public"
+  name         = var.name
+  description  = var.description
+  homepage_url = var.homepage
+  topics       = var.topics
+  visibility   = "public"
 
   has_issues      = true
   has_projects    = false
