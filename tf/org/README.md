@@ -22,7 +22,7 @@ GITHUB_TOKEN=$(gh auth token) tofu apply
 
 - **Private vulnerability reporting**: no resource; checked rather than set.
 - **Rulesets' "require extra approval for unattributed changes"**: not in the provider's
-  schema. An update of piaf's "Branch protection" ruleset with provider 6.13.0 kept it
+  schema. Updating "Branch protection" in every crate with provider 6.13.0 kept it
   (2026-12-02), but nothing guarantees that; it is checked rather than set
   (`gh api repos/ashlar-display/<repo>/rulesets/<id>`).
 
