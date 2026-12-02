@@ -4,7 +4,7 @@ Thank you for helping to keep this project and its users secure! This document o
 
 ## Reporting a Vulnerability
 
-If you discover a security vulnerability, please report it by emailing **security@yourdomain.com** or by using the GitHub [security advisories](https://github.com/octocat/octocat-repo/security/advisories) feature.
+If you discover a security vulnerability, please report it by using the GitHub [security advisories](https://github.com/octocat/octocat-repo/security/advisories) feature.
 **Do not** report security vulnerabilities via public GitHub issues or pull requests.
 
 When reporting a vulnerability, please include as much information as possible to help us understand and reproduce the issue:
