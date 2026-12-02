@@ -22,5 +22,10 @@ GITHUB_TOKEN=$(gh auth token) tofu apply
 
 - **Private vulnerability reporting**: no resource; checked rather than set.
 - **Rulesets' "require extra approval for unattributed changes"**: not in the provider's
-  schema. An apply that updates a ruleset may reset it; check the setting after such an
-  apply (`gh api repos/ashlar-display/<repo>/rulesets/<id>`).
+  schema. An update of piaf's "Branch protection" ruleset with provider 6.13.0 kept it
+  (2026-12-02), but nothing guarantees that; it is checked rather than set
+  (`gh api repos/ashlar-display/<repo>/rulesets/<id>`).
+
+The existing repositories were imported with `import` blocks, removed once applied (see
+this directory's git history, which also has the commands that list the ruleset and
+deployment policy IDs an import needs).
