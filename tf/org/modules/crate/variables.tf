@@ -27,6 +27,13 @@ variable "required_checks" {
   nullable    = false
 }
 
+variable "require_signed_commits" {
+  description = "Whether main and develop require signed commits. Off until the release workflows commit through the API (stack board: Shared release workflows)."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "release_reviewer" {
   description = "GitHub user ID of the required reviewer for the release environment."
   type        = number

@@ -48,8 +48,9 @@ resource "github_repository" "this" {
 
   lifecycle {
     prevent_destroy = true
-    # Only meaningful at creation; imported repositories do not have it in their state.
-    ignore_changes = [auto_init]
+    # auto_init: only meaningful at creation; imported repositories do not have it in
+    # their state. pages: managed by github_repository_pages where a profile has a site.
+    ignore_changes = [auto_init, pages]
   }
 }
 

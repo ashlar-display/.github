@@ -3,6 +3,16 @@
 # website) and, for crates, `required_checks`.
 locals {
   repositories = {
+    ".github" = {
+      profile     = "org-meta"
+      description = "Organization profile and shared community resources for Ashlar"
+      topics      = ["community", "organization-profile"]
+    }
+    "ashlar-display.github.io" = {
+      profile     = "site"
+      description = "Documentation website for Ashlar"
+      topics      = ["documentation", "project-website"]
+    }
     ashlar = {
       profile     = "crate"
       description = "A display connection stack in Rust — HDMI 2.1 first"
@@ -98,4 +108,24 @@ module "crate" {
   topics           = each.value.topics
   required_checks  = try(each.value.required_checks, null)
   release_reviewer = data.github_user.maintainer.id
+}
+
+module "site" {
+  source   = "./modules/site"
+  for_each = { for name, repo in local.repositories : name => repo if repo.profile == "site" }
+
+  name        = each.key
+  description = each.value.description
+  homepage    = try(each.value.homepage, null)
+  topics      = each.value.topics
+}
+
+module "org_meta" {
+  source   = "./modules/org-meta"
+  for_each = { for name, repo in local.repositories : name => repo if repo.profile == "org-meta" }
+
+  name        = each.key
+  description = each.value.description
+  homepage    = try(each.value.homepage, null)
+  topics      = each.value.topics
 }

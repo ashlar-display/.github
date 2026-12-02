@@ -76,8 +76,9 @@ resource "github_repository_ruleset" "branch_protection" {
   }
 
   rules {
-    deletion         = true
-    non_fast_forward = true
+    deletion            = true
+    non_fast_forward    = true
+    required_signatures = var.require_signed_commits
 
     pull_request {
       allowed_merge_methods             = ["merge"]
