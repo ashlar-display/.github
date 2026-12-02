@@ -25,32 +25,6 @@ module "repository" {
   topics      = var.topics
 }
 
-# The shared settings moved into the repository module (2026-12-02).
-moved {
-  from = github_repository.this
-  to   = module.repository.github_repository.this
-}
-
-moved {
-  from = github_repository_vulnerability_alerts.this
-  to   = module.repository.github_repository_vulnerability_alerts.this
-}
-
-moved {
-  from = github_repository_dependabot_security_updates.this
-  to   = module.repository.github_repository_dependabot_security_updates.this
-}
-
-moved {
-  from = github_actions_repository_permissions.this
-  to   = module.repository.github_actions_repository_permissions.this
-}
-
-moved {
-  from = github_workflow_repository_permissions.this
-  to   = module.repository.github_workflow_repository_permissions.this
-}
-
 resource "github_branch" "develop" {
   repository    = module.repository.name
   branch        = "develop"
