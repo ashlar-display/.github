@@ -6,6 +6,10 @@ applied (see this directory's git history); this configuration keeps its setting
 (versioning, default encryption, public access blocked). Its own state is in the same
 bucket under `bootstrap.tfstate`.
 
+It also holds the maintainer's AWS identities (`identities.tf`): an IAM user that can only
+use the state bucket's objects, and an `admin` role that user can assume. Everyday
+`tofu` runs use the user; this directory is applied through the role.
+
 ## Running it
 
 Needs OpenTofu 1.13 and AWS credentials for the account that owns the bucket.
@@ -20,8 +24,9 @@ region = "<Region>"
 
 ```hcl
 # terraform.tfvars
-region              = "<Region>"
-state_bucket_prefix = "<prefix>"
+region               = "<Region>"
+state_bucket_prefix  = "<prefix>"
+maintainer_user_name = "<IAM user name>"
 ```
 
 Then:
@@ -35,3 +40,30 @@ tofu apply
 With the bucket already in the state, the plan shows no changes. Importing it again (for
 example after losing the state) means restoring the `import` blocks from history first;
 that plan must show no resource to be replaced or destroyed.
+
+## Signing in
+
+The IAM user's console password and MFA device are set by hand in the IAM console (kept
+out of the state). Then, in `~/.aws/config`, a profile for the user and one that assumes
+the role:
+
+```ini
+[profile ashlar]
+region = <Region>
+# login_session written by: aws login --profile ashlar
+
+[profile ashlar-admin-role]
+role_arn = arn:aws:iam::<account ID>:role/admin
+source_profile = ashlar
+region = <Region>
+
+[profile ashlar-admin]
+credential_process = aws configure export-credentials --profile ashlar-admin-role --format process
+region = <Region>
+```
+
+`AWS_PROFILE=ashlar` for everyday runs, `AWS_PROFILE=ashlar-admin` for this directory.
+
+OpenTofu reads the `aws login` profile itself, but its AWS SDK cannot assume a role from
+one (`failed to load assume role ... of profile ashlar`), so `ashlar-admin` has the AWS
+CLI do the role hop and hand OpenTofu the credentials.
