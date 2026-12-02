@@ -28,7 +28,7 @@ resource "github_repository" "this" {
   allow_merge_commit          = true
   allow_squash_merge          = false
   allow_rebase_merge          = false
-  allow_auto_merge            = false
+  allow_auto_merge            = true
   allow_update_branch         = false
   delete_branch_on_merge      = true
   merge_commit_title          = "MERGE_MESSAGE"
