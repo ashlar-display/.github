@@ -76,7 +76,7 @@ resource "github_repository_vulnerability_alerts" "this" {
 
 resource "github_repository_dependabot_security_updates" "this" {
   repository = github_repository.this.name
-  enabled    = false
+  enabled    = true
 }
 
 resource "github_actions_repository_permissions" "this" {
