@@ -21,27 +21,7 @@ locals {
   )
 }
 
-# The bucket was created by hand; these import it and its settings.
-import {
-  to = aws_s3_bucket.state
-  id = local.state_bucket
-}
-
-import {
-  to = aws_s3_bucket_versioning.state
-  id = local.state_bucket
-}
-
-import {
-  to = aws_s3_bucket_server_side_encryption_configuration.state
-  id = local.state_bucket
-}
-
-import {
-  to = aws_s3_bucket_public_access_block.state
-  id = local.state_bucket
-}
-
+# The bucket was created by hand and imported with its settings (see README.md).
 resource "aws_s3_bucket" "state" {
   bucket = local.state_bucket
   # Forces a new resource: must match how the bucket was created.

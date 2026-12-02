@@ -1,9 +1,10 @@
 # bootstrap
 
 The OpenTofu state bucket for the organization's configuration. The bucket was created by
-hand in the account regional namespace; this configuration imports it and keeps its
-settings (versioning, default encryption, public access blocked). Its own state is in the
-same bucket under `bootstrap.tfstate`.
+hand in the account regional namespace and imported with `import` blocks, removed once
+applied (see this directory's git history); this configuration keeps its settings
+(versioning, default encryption, public access blocked). Its own state is in the same
+bucket under `bootstrap.tfstate`.
 
 ## Running it
 
@@ -31,5 +32,6 @@ tofu plan
 tofu apply
 ```
 
-The first plan imports the bucket and its settings. It must show no resource to be
-replaced or destroyed; stop if it does.
+With the bucket already in the state, the plan shows no changes. Importing it again (for
+example after losing the state) means restoring the `import` blocks from history first;
+that plan must show no resource to be replaced or destroyed.
