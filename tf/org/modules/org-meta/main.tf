@@ -59,3 +59,24 @@ resource "github_repository_ruleset" "branch_protection" {
     }
   }
 }
+
+# The drift job's environment: holds the read-only GitHub App's key and is what the AWS
+# role for reading the state trusts (tf/bootstrap/ci.tf). Deployable from develop only,
+# so a pull request's workflow cannot reach either. Its secrets are set by hand: managed
+# here, their values would be kept in the state.
+resource "github_repository_environment" "drift" {
+  repository        = module.repository.name
+  environment       = "drift"
+  can_admins_bypass = false
+
+  deployment_branch_policy {
+    protected_branches     = false
+    custom_branch_policies = true
+  }
+}
+
+resource "github_repository_environment_deployment_policy" "drift_develop" {
+  repository     = module.repository.name
+  environment    = github_repository_environment.drift.environment
+  branch_pattern = "develop"
+}

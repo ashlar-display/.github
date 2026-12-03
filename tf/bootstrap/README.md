@@ -10,6 +10,10 @@ It also holds the maintainer's AWS identities (`identities.tf`): an IAM user tha
 use the state bucket's objects, and an `admin` role that user can assume. Everyday
 `tofu` runs use the user; this directory is applied through the role.
 
+`ci.tf` lets the drift job in `.github` read `../org`'s state: GitHub's OIDC provider and
+a role (`ashlar-tofu-drift`) that only jobs in `.github`'s `drift` environment can assume,
+allowed to list the bucket and read `github.tfstate`. No AWS key is stored in GitHub.
+
 ## Running it
 
 Needs OpenTofu 1.13 and AWS credentials for the account that owns the bucket.
