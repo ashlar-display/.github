@@ -1,0 +1,43 @@
+name: OpenTofu
+
+on:
+  pull_request:
+    paths:
+      - "tf/**"
+      - ".github/workflows/tofu.yml"
+  push:
+    branches: [develop, main]
+    paths:
+      - "tf/**"
+      - ".github/workflows/tofu.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Format and validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: 1.13.10
+          tofu_wrapper: false
+
+      - name: Format
+        run: tofu fmt -check -recursive -diff tf
+
+      # No backend and no credentials: only the configuration and the locked providers.
+      - name: Validate
+        run: |
+          set -euo pipefail
+          for dir in tf/bootstrap tf/org; do
+            echo "::group::$dir"
+            tofu -chdir="$dir" init -backend=false -input=false
+            tofu -chdir="$dir" validate
+            echo "::endgroup::"
+          done

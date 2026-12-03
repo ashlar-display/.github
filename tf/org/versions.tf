@@ -27,6 +27,13 @@ variable "github_token" {
   description = "GitHub token for the provider and the checks."
   type        = string
   sensitive   = true
+
+  # Without a token the provider falls back to anonymous access, which reads public
+  # repositories and plans "successfully".
+  validation {
+    condition     = length(var.github_token) > 0
+    error_message = "github_token is empty: set TF_VAR_github_token."
+  }
 }
 
 provider "github" {

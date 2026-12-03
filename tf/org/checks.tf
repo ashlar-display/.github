@@ -21,6 +21,27 @@ locals {
     for i, name in local.check_repositories :
     "r${i}: repository(owner: \"ashlar-display\", name: ${jsonencode(name)}) { ${join(" ", local.check_fields)} rulesets(first: 20) { nodes { name bypassActors { totalCount } } } }"
   ])} }"
+
+  check_response = try(jsondecode(data.http.settings.response_body), {})
+  check_data     = try(local.check_response.data, null)
+
+  # One line per mismatch, or one line saying the query failed.
+  check_problems = data.http.settings.status_code != 200 || local.check_data == null ? [
+    "GraphQL query failed (HTTP ${data.http.settings.status_code}): ${try(local.check_response.errors[0].message, local.check_response.message, "no data")}"
+    ] : flatten([
+      for i, name in local.check_repositories : concat(
+        [
+          for field, expected in local.check_merge_settings[name] :
+          "${name}: ${field} is ${jsonencode(try(local.check_data["r${i}"][field], null))}, expected ${jsonencode(expected)}"
+          if try(local.check_data["r${i}"][field], null) != expected
+        ],
+        [
+          for ruleset in try([local.check_bypass[name]], []) :
+          "${name}: \"${ruleset.ruleset}\" has ${jsonencode(try(one([for r in local.check_data["r${i}"].rulesets.nodes : r.bypassActors.totalCount if r.name == ruleset.ruleset]), null))} bypass actors, expected ${ruleset.count}"
+          if try(one([for r in local.check_data["r${i}"].rulesets.nodes : r.bypassActors.totalCount if r.name == ruleset.ruleset]), null) != ruleset.count
+        ],
+      )
+  ])
 }
 
 # Read during the plan like any data source, outside the check: a data source scoped to a
@@ -37,39 +58,8 @@ data "http" "settings" {
 }
 
 check "settings" {
-  # The mismatches are listed in the message; the condition is that there are none.
   assert {
-    condition = length(flatten([
-      for i, name in local.check_repositories : concat(
-        [
-          for field, expected in local.check_merge_settings[name] : field
-          if try(jsondecode(data.http.settings.response_body).data["r${i}"][field], null) != expected
-        ],
-        [
-          for ruleset in try([local.check_bypass[name]], []) : ruleset.ruleset
-          if try(one([
-            for r in jsondecode(data.http.settings.response_body).data["r${i}"].rulesets.nodes : r.bypassActors.totalCount
-            if r.name == ruleset.ruleset
-          ]), null) != ruleset.count
-        ],
-      )
-    ])) == 0
-    error_message = "Settings differ (GraphQL query: HTTP ${data.http.settings.status_code}):\n${join("\n", flatten([
-      for i, name in local.check_repositories : concat(
-        [
-          for field, expected in local.check_merge_settings[name] :
-          "${name}: ${field} is ${jsonencode(try(jsondecode(data.http.settings.response_body).data["r${i}"][field], null))}, expected ${jsonencode(expected)}"
-          if try(jsondecode(data.http.settings.response_body).data["r${i}"][field], null) != expected
-        ],
-        [
-          for ruleset in try([local.check_bypass[name]], []) :
-          "${name}: \"${ruleset.ruleset}\" has ${jsonencode(try(one([for r in jsondecode(data.http.settings.response_body).data["r${i}"].rulesets.nodes : r.bypassActors.totalCount if r.name == ruleset.ruleset]), null))} bypass actors, expected ${ruleset.count}"
-          if try(one([
-            for r in jsondecode(data.http.settings.response_body).data["r${i}"].rulesets.nodes : r.bypassActors.totalCount
-            if r.name == ruleset.ruleset
-          ]), null) != ruleset.count
-        ],
-      )
-    ]))}"
+    condition     = length(local.check_problems) == 0
+    error_message = "Settings differ:\n${join("\n", local.check_problems)}"
   }
 }

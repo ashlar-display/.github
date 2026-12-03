@@ -48,3 +48,14 @@ how many) are visible only to the plan with an admin token.
 The existing repositories were imported with `import` blocks, removed once applied (see
 this directory's git history, which also has the commands that list the ruleset and
 deployment policy IDs an import needs).
+
+## CI
+
+- `.github/workflows/tofu.yml`: on pull requests and pushes that touch `tf/`, checks the
+  formatting and validates both configurations (no backend, no credentials).
+- `.github/workflows/drift.yml`: daily and on demand, plans this directory read-only, in
+  the `drift` environment: a GitHub App token (read-only, `APP_CLIENT_ID` and
+  `APP_PRIVATE_KEY`) and an AWS role that can only read this state (`AWS_ROLE_ARN`,
+  `STATE_BUCKET`; see `../bootstrap/ci.tf`). It reports planned changes (except the
+  attributes the App cannot see, `.github/drift/changes.jq`) and failed checks in one issue
+  labelled `drift`, and closes it when a later run is clean. It never applies.

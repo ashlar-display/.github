@@ -1,0 +1,110 @@
+name: Drift
+
+# Compares the organization's GitHub settings with tf/org, read-only: plans with a
+# read-only GitHub App and reads the state through an AWS role that can do nothing else.
+# Drift and failed checks are reported in one issue labelled `drift`, closed again by the
+# next clean run. Nothing is applied.
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: drift
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write # the AWS role (OIDC)
+  issues: write # the drift issue, with this workflow's own token
+
+env:
+  AWS_REGION: eu-north-1
+
+jobs:
+  drift:
+    name: Drift
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Holds the App key and is the only subject the AWS role trusts; deploys from develop.
+    environment: drift
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: 1.13.10
+          tofu_wrapper: false
+
+      - name: GitHub App token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ashlar-display
+
+      - name: AWS credentials
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+
+      - name: Plan
+        working-directory: tf/org
+        env:
+          STATE_BUCKET: ${{ secrets.STATE_BUCKET }}
+          TF_VAR_github_token: ${{ steps.app.outputs.token }}
+        run: |
+          set -euo pipefail
+          tofu init -input=false \
+            -backend-config="bucket=${STATE_BUCKET}" \
+            -backend-config="region=${AWS_REGION}"
+          tofu plan -input=false -lock=false -json -out=drift.tfplan > plan.jsonl
+          tofu show -json drift.tfplan > plan.json
+
+      - name: Report
+        working-directory: tf/org
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          changes=$(jq -r -f ../../.github/drift/changes.jq plan.json)
+          warnings=$(jq -r 'select(.type == "diagnostic" and .diagnostic.severity == "warning")
+            | .diagnostic | "#### \(.summary)\n\n```\n\(.detail)\n```"' plan.jsonl)
+
+          body=$(mktemp)
+          {
+            echo "The daily drift check ([run]($RUN_URL)) found differences between tf/org and GitHub."
+            if [ -n "$changes" ]; then
+              printf '\n### Planned changes\n\nApplying tf/org would change:\n\n%s\n' "$changes"
+            fi
+            if [ -n "$warnings" ]; then
+              printf '\n### Checks\n\n%s\n' "$warnings"
+            fi
+            printf '\nEither apply tf/org to undo the change, or change tf/org to match it.\n'
+          } > "$body"
+
+          open_issue=$(gh issue list --label drift --state open --json number --jq '.[0].number // empty')
+
+          if [ -z "$changes" ] && [ -z "$warnings" ]; then
+            echo "No drift." >> "$GITHUB_STEP_SUMMARY"
+            if [ -n "$open_issue" ]; then
+              gh issue close "$open_issue" --comment "No drift in [the latest check]($RUN_URL)."
+            fi
+            exit 0
+          fi
+
+          head -c 60000 "$body" >> "$GITHUB_STEP_SUMMARY"
+          gh label create drift --color B60205 --description "GitHub settings differ from tf/org" --force
+          if [ -n "$open_issue" ]; then
+            gh issue edit "$open_issue" --body-file <(head -c 60000 "$body")
+            gh issue comment "$open_issue" --body "Still drifting in [the latest check]($RUN_URL); the description is updated."
+          else
+            gh issue create --title "Drift: GitHub settings differ from tf/org" --label drift --body-file <(head -c 60000 "$body")
+          fi
