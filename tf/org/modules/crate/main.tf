@@ -14,6 +14,14 @@ terraform {
 # GitHub Actions' app ID: required checks must come from Actions.
 locals {
   github_actions_app_id = 15368
+
+  # Admins may merge a pull request into develop without the checks. A GitHub App without
+  # write access cannot see bypass actors, only how many there are: the drift job leaves
+  # them out of its plan and the settings check (../../checks.tf) counts them.
+  develop_ci_bypass = [
+    { actor_type = "OrganizationAdmin", actor_id = null },
+    { actor_type = "RepositoryRole", actor_id = 5 }, # admin
+  ]
 }
 
 module "repository" {
@@ -78,16 +86,13 @@ resource "github_repository_ruleset" "develop_ci" {
     }
   }
 
-  # Admins may merge a pull request without the checks.
-  bypass_actors {
-    actor_type  = "OrganizationAdmin"
-    bypass_mode = "pull_request"
-  }
-
-  bypass_actors {
-    actor_type  = "RepositoryRole"
-    actor_id    = 5 # admin
-    bypass_mode = "pull_request"
+  dynamic "bypass_actors" {
+    for_each = local.develop_ci_bypass
+    content {
+      actor_type  = bypass_actors.value.actor_type
+      actor_id    = bypass_actors.value.actor_id
+      bypass_mode = "pull_request"
+    }
   }
 
   rules {
@@ -146,3 +151,4 @@ resource "github_repository_environment_deployment_policy" "release_tags" {
   environment = github_repository_environment.release.environment
   tag_pattern = "v*"
 }
+

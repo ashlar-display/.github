@@ -9,6 +9,37 @@ terraform {
   }
 }
 
+locals {
+  # Merge settings, used by the repository and, through the merge_settings output, by the
+  # settings check (../../checks.tf): a GitHub App without write access reads them as null
+  # through the REST API the provider uses, so the drift job leaves them out of its plan
+  # and the check reads them through GraphQL.
+  merge = {
+    allow_merge_commit          = true
+    allow_squash_merge          = false
+    allow_rebase_merge          = false
+    allow_auto_merge            = true
+    delete_branch_on_merge      = true
+    merge_commit_title          = "MERGE_MESSAGE"
+    merge_commit_message        = "PR_TITLE"
+    squash_merge_commit_title   = "COMMIT_OR_PR_TITLE"
+    squash_merge_commit_message = "COMMIT_MESSAGES"
+  }
+
+  # The same settings under their GraphQL names.
+  merge_graphql = {
+    mergeCommitAllowed       = local.merge.allow_merge_commit
+    squashMergeAllowed       = local.merge.allow_squash_merge
+    rebaseMergeAllowed       = local.merge.allow_rebase_merge
+    autoMergeAllowed         = local.merge.allow_auto_merge
+    deleteBranchOnMerge      = local.merge.delete_branch_on_merge
+    mergeCommitTitle         = local.merge.merge_commit_title
+    mergeCommitMessage       = local.merge.merge_commit_message
+    squashMergeCommitTitle   = local.merge.squash_merge_commit_title
+    squashMergeCommitMessage = local.merge.squash_merge_commit_message
+  }
+}
+
 resource "github_repository" "this" {
   name         = var.name
   description  = var.description
@@ -21,16 +52,16 @@ resource "github_repository" "this" {
   has_wiki        = false
   has_discussions = false
 
-  allow_merge_commit          = true
-  allow_squash_merge          = false
-  allow_rebase_merge          = false
-  allow_auto_merge            = true
+  allow_merge_commit          = local.merge.allow_merge_commit
+  allow_squash_merge          = local.merge.allow_squash_merge
+  allow_rebase_merge          = local.merge.allow_rebase_merge
+  allow_auto_merge            = local.merge.allow_auto_merge
   allow_update_branch         = false
-  delete_branch_on_merge      = true
-  merge_commit_title          = "MERGE_MESSAGE"
-  merge_commit_message        = "PR_TITLE"
-  squash_merge_commit_title   = "COMMIT_OR_PR_TITLE"
-  squash_merge_commit_message = "COMMIT_MESSAGES"
+  delete_branch_on_merge      = local.merge.delete_branch_on_merge
+  merge_commit_title          = local.merge.merge_commit_title
+  merge_commit_message        = local.merge.merge_commit_message
+  squash_merge_commit_title   = local.merge.squash_merge_commit_title
+  squash_merge_commit_message = local.merge.squash_merge_commit_message
   web_commit_signoff_required = false
 
   security_and_analysis {
@@ -76,3 +107,4 @@ resource "github_workflow_repository_permissions" "this" {
   default_workflow_permissions     = "read"
   can_approve_pull_request_reviews = true
 }
+

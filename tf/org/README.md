@@ -19,13 +19,23 @@ The state is in the bucket from `../bootstrap`, under `github.tfstate`.
 ## Running it
 
 Needs OpenTofu 1.13, the everyday AWS profile (state access only, see
-`../bootstrap/README.md`) and a GitHub token with admin rights on the organization:
+`../bootstrap/README.md`) and a GitHub token with admin rights on the organization,
+passed as `TF_VAR_github_token` (the provider and the settings check both use it):
 
 ```sh
 tofu init -backend-config=../bootstrap/backend.hcl
-GITHUB_TOKEN=$(gh auth token) tofu plan
-GITHUB_TOKEN=$(gh auth token) tofu apply
+TF_VAR_github_token=$(gh auth token) tofu plan
+TF_VAR_github_token=$(gh auth token) tofu apply
 ```
+
+## The settings check
+
+`checks.tf` reads every repository's merge settings, and how many bypass actors each
+crate's "Develop CI" has, in one GraphQL query, and warns when they differ from the
+modules. A read-only GitHub App (the drift job's) sees neither through the REST API the
+provider uses, so the drift job leaves those attributes out of its plan and relies on the
+check; with an admin token the plan sees them too. The bypass actors themselves (who, not
+how many) are visible only to the plan with an admin token.
 
 ## Not covered by the provider
 
