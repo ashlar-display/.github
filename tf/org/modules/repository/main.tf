@@ -11,9 +11,9 @@ terraform {
 
 locals {
   # Merge settings, used by the repository and, through the merge_settings output, by the
-  # settings check (../../checks.tf): a GitHub App without write access reads them as null
-  # through the REST API the provider uses, so the drift job leaves them out of its plan
-  # and the check reads them through GraphQL.
+  # settings check (../../settings.tf): a GitHub App without write access reads them as
+  # null through the REST API the provider uses, so the drift job leaves them out of its
+  # plan and .github/drift/settings.sh reads them through GraphQL.
   merge = {
     allow_merge_commit          = true
     allow_squash_merge          = false

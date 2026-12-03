@@ -2,8 +2,8 @@ name: Drift
 
 # Compares the organization's GitHub settings with tf/org, read-only: plans with a
 # read-only GitHub App and reads the state through an AWS role that can do nothing else.
-# Drift and failed checks are reported in one issue labelled `drift`, closed again by the
-# next clean run. Nothing is applied.
+# Drift and settings differences are reported in one issue labelled `drift`, closed again
+# by the next clean run. Nothing is applied.
 
 on:
   schedule:
@@ -71,10 +71,14 @@ jobs:
         working-directory: tf/org
         env:
           GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           changes=$(jq -r -f ../../.github/drift/changes.jq plan.json)
+          # Exit 1 (differences) and 2 (could not check) both print what to report.
+          settings=$(jq '.planned_values.outputs.settings_check.value' plan.json \
+            | GH_TOKEN="$APP_TOKEN" ../../.github/drift/settings.sh) || true
           warnings=$(jq -r 'select(.type == "diagnostic" and .diagnostic.severity == "warning")
             | .diagnostic | "#### \(.summary)\n\n```\n\(.detail)\n```"' plan.jsonl)
 
@@ -84,15 +88,18 @@ jobs:
             if [ -n "$changes" ]; then
               printf '\n### Planned changes\n\nApplying tf/org would change:\n\n%s\n' "$changes"
             fi
+            if [ -n "$settings" ]; then
+              printf '\n### Settings\n\n```\n%s\n```\n' "$settings"
+            fi
             if [ -n "$warnings" ]; then
-              printf '\n### Checks\n\n%s\n' "$warnings"
+              printf '\n### Warnings\n\n%s\n' "$warnings"
             fi
             printf '\nEither apply tf/org to undo the change, or change tf/org to match it.\n'
           } > "$body"
 
           open_issue=$(gh issue list --label drift --state open --json number --jq '.[0].number // empty')
 
-          if [ -z "$changes" ] && [ -z "$warnings" ]; then
+          if [ -z "$changes" ] && [ -z "$settings" ] && [ -z "$warnings" ]; then
             echo "No drift." >> "$GITHUB_STEP_SUMMARY"
             if [ -n "$open_issue" ]; then
               gh issue close "$open_issue" --comment "No drift in [the latest check]($RUN_URL)."

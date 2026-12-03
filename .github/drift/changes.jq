@@ -2,7 +2,7 @@
 #
 # A read-only GitHub App reads some attributes as null through the REST API the provider
 # uses, so the plan shows them as changes in every repository; they are left out here and
-# covered by the settings check in tf/org/checks.tf instead.
+# covered by the settings check (settings.sh, tf/org/settings.tf) instead.
 
 def invisible:
   if .type == "github_repository" then

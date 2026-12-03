@@ -17,7 +17,7 @@ locals {
 
   # Admins may merge a pull request into develop without the checks. A GitHub App without
   # write access cannot see bypass actors, only how many there are: the drift job leaves
-  # them out of its plan and the settings check (../../checks.tf) counts them.
+  # them out of its plan and the settings check (../../settings.tf) counts them.
   develop_ci_bypass = [
     { actor_type = "OrganizationAdmin", actor_id = null },
     { actor_type = "RepositoryRole", actor_id = 5 }, # admin

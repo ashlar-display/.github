@@ -6,10 +6,6 @@ terraform {
       source  = "integrations/github"
       version = "6.13.0"
     }
-    http = {
-      source  = "hashicorp/http"
-      version = "3.6.3"
-    }
   }
 
   # Same bucket as bootstrap/, its own key. `bucket` and `region` come from
@@ -21,10 +17,11 @@ terraform {
   }
 }
 
-# The token also authenticates the checks' GraphQL queries:
+# Only the provider uses the token; nothing that OpenTofu stores in the state may hold it
+# (data source arguments do):
 #   TF_VAR_github_token=$(gh auth token) tofu plan
 variable "github_token" {
-  description = "GitHub token for the provider and the checks."
+  description = "GitHub token for the provider."
   type        = string
   sensitive   = true
 
