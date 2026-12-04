@@ -13,3 +13,19 @@ updates:
     groups:
       github-actions:
         patterns: ["*"]
+
+  # The providers pinned in tf/*/versions.tf, with their lock files. The OpenTofu version
+  # itself is not Dependabot's: CI installs the latest patch release of the version that
+  # required_version allows, and a new minor version is raised by hand in both.
+  - package-ecosystem: opentofu
+    directories:
+      - /tf/bootstrap
+      - /tf/org
+    target-branch: develop
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: deps
+    groups:
+      opentofu:
+        patterns: ["*"]

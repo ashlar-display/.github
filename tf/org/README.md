@@ -122,3 +122,7 @@ deployment policy IDs an import needs).
   after 60 days without activity; Dependabot's weekly action updates
   (`.github/dependabot.yml`) keep this repository active, and a disabled schedule shows
   as a banner on the Actions page.
+- Versions: Dependabot updates the provider pins and lock files in `tf/bootstrap` and
+  `tf/org` weekly (`opentofu` ecosystem). The workflows install the latest OpenTofu
+  release that `required_version` allows (`~1.13.0`); a new minor version is raised by
+  hand in `tf/*/versions.tf` and the two workflows.
