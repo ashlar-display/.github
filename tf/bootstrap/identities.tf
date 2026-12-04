@@ -55,12 +55,9 @@ data "aws_iam_policy_document" "admin_trust" {
       identifiers = [aws_iam_user.maintainer.arn]
     }
 
-    # Only from a session signed in with MFA (`aws login` and the console both ask for it).
-    condition {
-      test     = "Bool"
-      variable = "aws:MultiFactorAuthPresent"
-      values   = ["true"]
-    }
+    # No aws:MultiFactorAuthPresent condition: `aws login` asks for MFA, but its refreshed
+    # credentials do not carry the flag, and the condition locked the role out within hours
+    # (2026-12-04).
   }
 }
 
