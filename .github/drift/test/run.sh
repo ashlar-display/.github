@@ -22,12 +22,16 @@ expect "changes.jq: drops the App's blind spots and no-ops" 0 0 "$here/changes.e
 export PATH="$here/bin:$PATH"
 
 status=0
-out=$(GH_STUB_RESPONSE="$here/clean.response.json" "$drift/settings.sh" <"$here/expected.json") || status=$?
+out=$(GH_STUB_RESPONSE="$here/clean.response.json" GH_STUB_PVR="$here/pvr.clean.json" "$drift/settings.sh" <"$here/expected.json") || status=$?
 expect "settings.sh: no differences" 0 "$status" /dev/null "$out"
 
 status=0
-out=$(GH_STUB_RESPONSE="$here/drift.response.json" "$drift/settings.sh" <"$here/expected.json") || status=$?
+out=$(GH_STUB_RESPONSE="$here/drift.response.json" GH_STUB_PVR="$here/pvr.drift.json" "$drift/settings.sh" <"$here/expected.json") || status=$?
 expect "settings.sh: differences, a missing repository and an undeclared ruleset" 1 "$status" "$here/drift.expected" "$out"
+
+status=0
+out=$(GH_STUB_RESPONSE="$here/clean.response.json" GH_STUB_PVR="$here/pvr.drift.json" "$drift/settings.sh" <"$here/expected.json") || status=$?
+expect "settings.sh: a setting it cannot read, next to a difference" 2 "$status" "$here/unreadable.expected" "$out"
 
 status=0
 out=$(GH_STUB_RESPONSE="" "$drift/settings.sh" <"$here/expected.json") || status=$?

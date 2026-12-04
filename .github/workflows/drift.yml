@@ -77,15 +77,12 @@ jobs:
         run: |
           set -euo pipefail
           changes=$(jq -r -f ../../.github/drift/changes.jq plan.json)
-          # Exit 1: differences; exit 2: the check could not run. Both print what to report.
-          settings_status=0
-          settings=$(jq '.planned_values.outputs.settings_check.value' plan.json \
-            | GH_TOKEN="$APP_TOKEN" ../../.github/drift/settings.sh) || settings_status=$?
-          unchecked=""
-          if [ "$settings_status" -ge 2 ]; then
-            unchecked=$settings
-            settings=""
-          fi
+          # Differences, and lines starting "Settings check:" for what it could not read;
+          # a run can have both. Its exit status (1, 2) only says which.
+          check_output=$(jq '.planned_values.outputs.settings_check.value' plan.json \
+            | GH_TOKEN="$APP_TOKEN" ../../.github/drift/settings.sh) || true
+          settings=$(grep -v '^Settings check:' <<<"$check_output" || true)
+          unchecked=$(grep '^Settings check:' <<<"$check_output" || true)
           # Warnings from the plan (deprecations and the like) are not drift; reported so
           # they are seen, in their own section.
           warnings=$(jq -r 'select(.type == "diagnostic" and .diagnostic.severity == "warning")
@@ -106,7 +103,7 @@ jobs:
             fi
             if [ -n "$unchecked" ]; then
               # shellcheck disable=SC2016 # the backticks are a Markdown code fence
-              printf '\n### Not checked\n\nThe settings check could not run: merge settings and rulesets were not compared.\n\n```\n%s\n```\n' "$unchecked"
+              printf '\n### Not checked\n\nPart or all of the settings check could not run:\n\n```\n%s\n```\n' "$unchecked"
             fi
             if [ -n "$warnings" ]; then
               printf '\n### Plan warnings\n\nNot drift, but worth fixing:\n\n%s\n' "$warnings"
