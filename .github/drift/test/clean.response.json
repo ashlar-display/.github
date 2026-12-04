@@ -1,6 +1,12 @@
 { "data": {
   "r0": { "mergeCommitAllowed": true, "squashMergeAllowed": false,
-          "rulesets": { "nodes": [ { "name": "Branch protection", "bypassActors": { "totalCount": 0 } } ] } },
+          "rulesets": { "nodes": [
+            { "name": "Branch protection", "bypassActors": { "totalCount": 0 },
+              "rules": { "nodes": [ { "type": "DELETION", "parameters": null },
+                                    { "type": "PULL_REQUEST", "parameters": { "requireExtraApprovalForUnattributedChanges": true } } ] } } ] } },
   "r1": { "mergeCommitAllowed": true, "squashMergeAllowed": false,
-          "rulesets": { "nodes": [ { "name": "Branch protection", "bypassActors": { "totalCount": 0 } },
-                                   { "name": "Develop CI", "bypassActors": { "totalCount": 2 } } ] } } } }
+          "rulesets": { "nodes": [
+            { "name": "Branch protection", "bypassActors": { "totalCount": 0 },
+              "rules": { "nodes": [ { "type": "PULL_REQUEST", "parameters": { "requireExtraApprovalForUnattributedChanges": true } } ] } },
+            { "name": "Develop CI", "bypassActors": { "totalCount": 2 },
+              "rules": { "nodes": [ { "type": "REQUIRED_STATUS_CHECKS", "parameters": {} } ] } } ] } } } }

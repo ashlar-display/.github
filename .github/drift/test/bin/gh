@@ -1,13 +1,29 @@
 #!/usr/bin/env bash
-# Stands in for `gh api graphql`: prints $GH_STUB_RESPONSE, fails like gh does when the
-# response has errors, or fails without a response when $GH_STUB_RESPONSE is empty.
+# Stands in for gh in the settings check's two calls:
+#   gh api graphql ...: prints $GH_STUB_RESPONSE, fails like gh does when it has errors,
+#     or fails without a response when $GH_STUB_RESPONSE is empty.
+#   gh api repos/<owner>/<repo>/private-vulnerability-reporting --jq .enabled: prints the
+#     repository's value from $GH_STUB_PVR, or fails like a 403 when it has none.
 set -euo pipefail
-if [ -z "${GH_STUB_RESPONSE:-}" ]; then
-  echo "gh: Bad credentials (HTTP 401)" >&2
+if [ "$1 $2" = "api graphql" ]; then
+  if [ -z "${GH_STUB_RESPONSE:-}" ]; then
+    echo "gh: Bad credentials (HTTP 401)" >&2
+    exit 1
+  fi
+  cat "$GH_STUB_RESPONSE"
+  if jq -e '.errors' "$GH_STUB_RESPONSE" >/dev/null; then
+    jq -r '.errors[].message | "gh: " + .' "$GH_STUB_RESPONSE" >&2
+    exit 1
+  fi
+  exit 0
+fi
+if [[ "$2" =~ ^repos/[^/]+/([^/]+)/private-vulnerability-reporting$ ]]; then
+  if jq -e --arg r "${BASH_REMATCH[1]}" 'has($r)' "$GH_STUB_PVR" >/dev/null; then
+    jq -r --arg r "${BASH_REMATCH[1]}" '.[$r]' "$GH_STUB_PVR"
+    exit 0
+  fi
+  echo "gh: Resource not accessible by integration (HTTP 403)" >&2
   exit 1
 fi
-cat "$GH_STUB_RESPONSE"
-if jq -e '.errors' "$GH_STUB_RESPONSE" >/dev/null; then
-  jq -r '.errors[].message | "gh: " + .' "$GH_STUB_RESPONSE" >&2
-  exit 1
-fi
+echo "gh stub: unexpected call: $*" >&2
+exit 3

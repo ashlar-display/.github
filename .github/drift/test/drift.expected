@@ -1,5 +1,7 @@
 cartouche: repository not found
 piaf: squashMergeAllowed is true, expected false
 piaf: "Branch protection" has 1 bypass actors, expected 0
+piaf: "Branch protection" extra approval for unattributed changes is false, expected true
 piaf: ruleset "Develop CI" not found
 piaf: ruleset "Hand-made" is not in tf/org
+piaf: private vulnerability reporting is false, expected true

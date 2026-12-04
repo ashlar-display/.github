@@ -34,8 +34,9 @@ A read-only GitHub App (the drift job's) sees neither the merge settings nor the
 rulesets' bypass actors through the REST API the provider uses, so the drift job leaves
 those attributes out of its plan. `settings.tf` outputs what they should be, and
 `../../.github/drift/settings.sh` compares that with GitHub in one GraphQL query: the
-merge settings, how many bypass actors each ruleset has, and whether a repository has a
-ruleset this configuration does not declare (no plan can see one). With an admin token
+merge settings, how many bypass actors each ruleset has, whether a repository has a
+ruleset this configuration does not declare (no plan can see one), and the settings set
+by hand below (private vulnerability reporting through REST, one call per repository). With an admin token
 the plan sees the merge settings and bypass actors too; the bypass actors themselves (who,
 not how many) are visible only to the plan with an admin token.
 
@@ -43,8 +44,8 @@ not how many) are visible only to the plan with an admin token.
 tofu output -json settings_check | ../../.github/drift/settings.sh
 ```
 
-It prints one line per difference and exits 0 (none), 1 (differences) or 2 (could not
-check). It authenticates through `gh`, outside OpenTofu: a data source would keep its
+It prints one line per difference, and one starting "Settings check:" for anything it
+could not read, and exits 0 (none), 1 (differences) or 2 (something not checked). It authenticates through `gh`, outside OpenTofu: a data source would keep its
 request, the token included, in the state.
 
 ## Renaming, moving and removing repositories
@@ -95,11 +96,13 @@ and compare with the attributes the modules set.
 
 ## Not covered by the provider
 
-- **Private vulnerability reporting**: no resource; set by hand, not checked yet.
+Set by hand, and checked by the settings check (`settings.tf`, `settings.sh`):
+
+- **Private vulnerability reporting**: no resource; on in every repository.
 - **Rulesets' "require extra approval for unattributed changes"**: not in the provider's
   schema. Updating "Branch protection" in every crate with provider 6.13.0 kept it
-  (2026-12-02), but nothing guarantees that; it is checked rather than set
-  (`gh api repos/ashlar-display/<repo>/rulesets/<id>`).
+  (2026-12-02), but nothing guarantees that; on wherever a ruleset has a pull request
+  rule.
 
 The existing repositories were imported with `import` blocks, removed once applied (see
 this directory's git history, which also has the commands that list the ruleset and
