@@ -22,11 +22,15 @@ data "aws_iam_policy_document" "drift_trust" {
       values   = ["sts.amazonaws.com"]
     }
 
-    # Only jobs that run in the drift environment, which deploys from develop only.
+    # Only jobs that run in the drift environment, which deploys from develop only. The
+    # repository's tokens use GitHub's immutable subject (`use_immutable_subject`): owner
+    # and repository with their IDs, which a recreated repository or a new owner of the
+    # name does not have.
+    #   gh api repos/ashlar-display/.github/actions/oidc/customization/sub
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:ashlar-display/.github:environment:drift"]
+      values   = ["repo:ashlar-display@344775412/.github@1425513760:environment:drift"]
     }
   }
 }
