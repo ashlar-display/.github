@@ -47,6 +47,33 @@ It prints one line per difference and exits 0 (none), 1 (differences) or 2 (coul
 check). It authenticates through `gh`, outside OpenTofu: a data source would keep its
 request, the token included, in the state.
 
+## Renaming, moving and removing repositories
+
+Resources are addressed by profile and repository name (`module.crate["piaf"]`), so a
+new key or profile is a new address. Planning the old address away fails on
+`prevent_destroy`; these keep the repository instead:
+
+- **Rename**: change the key, and add
+  `moved { from = module.crate["old"]  to = module.crate["new"] }`. The plan should show
+  the repository updated in place (renamed); a replacement means stop. Remove the `moved`
+  block after the apply.
+- **Another profile**: change `profile`, and move what both profiles have:
+  `moved { from = module.crate["x"].module.repository  to = module.site["x"].module.repository }`,
+  likewise the `develop` branch and the "Branch protection" ruleset where both have them.
+  For what is left, plan, then `tofu state rm` what should stay on GitHub unmanaged
+  (above all a branch: destroying it deletes it); the rest is destroyed or created as the
+  plan says.
+- **Stop managing, or archive**: archive it on GitHub by hand if that is the point, then
+  `tofu state rm 'module.crate["x"]'` and delete the entry; the plan shows no changes.
+  A `removed` block cannot do this: it takes no `for_each` key.
+- **Deleted outside OpenTofu**: the drift issue shows a planned `create` and
+  "repository not found". Do not apply the `create` (it makes an empty repository): restore
+  it within 90 days (organization settings, Deleted repositories), or stop managing it as
+  above.
+
+`archive_on_destroy` stays as the last guard: a destroy that gets past `prevent_destroy`
+archives the repository instead of deleting it.
+
 ## Unset attributes
 
 A change made on GitHub to an attribute that the provider computes and this configuration
