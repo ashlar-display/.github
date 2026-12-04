@@ -47,6 +47,25 @@ It prints one line per difference and exits 0 (none), 1 (differences) or 2 (coul
 check). It authenticates through `gh`, outside OpenTofu: a data source would keep its
 request, the token included, in the state.
 
+## Unset attributes
+
+A change made on GitHub to an attribute that the provider computes and this configuration
+leaves unset is taken into the state by the refresh without a planned change, so the drift
+job does not report it. With provider 6.13.0 (checked 2026-12-04) every such attribute is
+harmless: `allow_forking` and `github_repository_pages`'s `public` apply to private
+repositories only; `default_branch`, `private` and `vulnerability_alerts` duplicate what
+`github_branch_default`, `visibility` and `github_repository_vulnerability_alerts` set;
+`fork`, `source_owner`, `source_repo` and `github_branch`'s `source_sha` apply at creation.
+When the provider is upgraded, list them again and set any that matter:
+
+```sh
+tofu providers schema -json | jq -r '.provider_schemas[].resource_schemas
+  | to_entries[] | .key as $t | .value.block.attributes // {} | to_entries[]
+  | select(.value.optional and .value.computed) | "\($t).\(.key)"'
+```
+
+and compare with the attributes the modules set.
+
 ## Not covered by the provider
 
 - **Private vulnerability reporting**: no resource; set by hand, not checked yet.
