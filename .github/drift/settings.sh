@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Compares the settings the GitHub provider cannot read with a read-only App (merge
-# settings, ruleset bypass actor counts) with tf/org's `settings_check` output, through one
-# GraphQL query. Reads the expected values on stdin; prints one line per difference.
+# settings, each ruleset's number of bypass actors, rulesets created outside tf/org) with
+# tf/org's `settings_check` output, through one GraphQL query. Reads the expected values
+# on stdin; prints one line per difference.
 #
 #   tofu -chdir=tf/org output -json settings_check | .github/drift/settings.sh
 #   jq '.planned_values.outputs.settings_check.value' plan.json | .github/drift/settings.sh
@@ -48,11 +49,14 @@ problems=$(jq -r --argjson expected "$expected" '
       ( $want.settings | to_entries[]
         | select($got[.key] != .value)
         | "\($name): \(.key) is \($got[.key] | tojson), expected \(.value | tojson)" ),
-      ( $want.bypass | to_entries[] | . as $b
-        | ([$got.rulesets.nodes[]? | select(.name == $b.key) | .bypassActors.totalCount] | first) as $n
-        | select($n != $b.value)
-        | if $n == null then "\($name): ruleset \"\($b.key)\" not found"
-          else "\($name): \"\($b.key)\" has \($n) bypass actors, expected \($b.value)" end )
+      ( $want.rulesets | to_entries[] | . as $r
+        | ([$got.rulesets.nodes[]? | select(.name == $r.key) | .bypassActors.totalCount] | first) as $n
+        | select($n != $r.value)
+        | if $n == null then "\($name): ruleset \"\($r.key)\" not found"
+          else "\($name): \"\($r.key)\" has \($n) bypass actors, expected \($r.value)" end ),
+      ( $got.rulesets.nodes[]?.name
+        | select(. as $n | $want.rulesets | has($n) | not)
+        | "\($name): ruleset \"\(.)\" is not in tf/org" )
     end' <<<"$response")
 
 if [ -n "$problems" ]; then

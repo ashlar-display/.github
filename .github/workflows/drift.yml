@@ -76,30 +76,43 @@ jobs:
         run: |
           set -euo pipefail
           changes=$(jq -r -f ../../.github/drift/changes.jq plan.json)
-          # Exit 1 (differences) and 2 (could not check) both print what to report.
+          # Exit 1: differences; exit 2: the check could not run. Both print what to report.
+          settings_status=0
           settings=$(jq '.planned_values.outputs.settings_check.value' plan.json \
-            | GH_TOKEN="$APP_TOKEN" ../../.github/drift/settings.sh) || true
+            | GH_TOKEN="$APP_TOKEN" ../../.github/drift/settings.sh) || settings_status=$?
+          unchecked=""
+          if [ "$settings_status" -ge 2 ]; then
+            unchecked=$settings
+            settings=""
+          fi
+          # Warnings from the plan (deprecations and the like) are not drift; reported so
+          # they are seen, in their own section.
           warnings=$(jq -r 'select(.type == "diagnostic" and .diagnostic.severity == "warning")
             | .diagnostic | "#### \(.summary)\n\n```\n\(.detail)\n```"' plan.jsonl)
 
           body=$(mktemp)
           {
-            echo "The daily drift check ([run]($RUN_URL)) found differences between tf/org and GitHub."
+            echo "Found by the daily drift check ([run]($RUN_URL))."
             if [ -n "$changes" ]; then
               printf '\n### Planned changes\n\nApplying tf/org would change:\n\n%s\n' "$changes"
             fi
             if [ -n "$settings" ]; then
-              printf '\n### Settings\n\n```\n%s\n```\n' "$settings"
+              printf '\n### Settings\n\nGitHub differs from tf/org:\n\n```\n%s\n```\n' "$settings"
+            fi
+            if [ -n "$changes" ] || [ -n "$settings" ]; then
+              printf '\nEither apply tf/org to undo the change, or change tf/org to match it.\n'
+            fi
+            if [ -n "$unchecked" ]; then
+              printf '\n### Not checked\n\nThe settings check could not run: merge settings and rulesets were not compared.\n\n```\n%s\n```\n' "$unchecked"
             fi
             if [ -n "$warnings" ]; then
-              printf '\n### Warnings\n\n%s\n' "$warnings"
+              printf '\n### Plan warnings\n\nNot drift, but worth fixing:\n\n%s\n' "$warnings"
             fi
-            printf '\nEither apply tf/org to undo the change, or change tf/org to match it.\n'
           } > "$body"
 
           open_issue=$(gh issue list --label drift --state open --json number --jq '.[0].number // empty')
 
-          if [ -z "$changes" ] && [ -z "$settings" ] && [ -z "$warnings" ]; then
+          if [ -z "$changes" ] && [ -z "$settings" ] && [ -z "$unchecked" ] && [ -z "$warnings" ]; then
             echo "No drift." >> "$GITHUB_STEP_SUMMARY"
             if [ -n "$open_issue" ]; then
               gh issue close "$open_issue" --comment "No drift in [the latest check]($RUN_URL)."
@@ -108,10 +121,10 @@ jobs:
           fi
 
           head -c 60000 "$body" >> "$GITHUB_STEP_SUMMARY"
-          gh label create drift --color B60205 --description "GitHub settings differ from tf/org" --force
+          gh label create drift --color B60205 --description "Reported by the drift check" --force
           if [ -n "$open_issue" ]; then
             gh issue edit "$open_issue" --body-file <(head -c 60000 "$body")
             gh issue comment "$open_issue" --body "Still drifting in [the latest check]($RUN_URL); the description is updated."
           else
-            gh issue create --title "Drift: GitHub settings differ from tf/org" --label drift --body-file <(head -c 60000 "$body")
+            gh issue create --title "Drift check: GitHub settings and tf/org" --label drift --body-file <(head -c 60000 "$body")
           fi

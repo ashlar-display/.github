@@ -33,10 +33,11 @@ TF_VAR_github_token=$(gh auth token) tofu apply
 A read-only GitHub App (the drift job's) sees neither the merge settings nor the
 rulesets' bypass actors through the REST API the provider uses, so the drift job leaves
 those attributes out of its plan. `settings.tf` outputs what they should be, and
-`../../.github/drift/settings.sh` compares that with GitHub in one GraphQL query (merge
-settings, and how many bypass actors each crate's "Develop CI" has). With an admin token
-the plan sees them too; the bypass actors themselves (who, not how many) are visible only
-to the plan with an admin token.
+`../../.github/drift/settings.sh` compares that with GitHub in one GraphQL query: the
+merge settings, how many bypass actors each ruleset has, and whether a repository has a
+ruleset this configuration does not declare (no plan can see one). With an admin token
+the plan sees the merge settings and bypass actors too; the bypass actors themselves (who,
+not how many) are visible only to the plan with an admin token.
 
 ```sh
 tofu output -json settings_check | ../../.github/drift/settings.sh

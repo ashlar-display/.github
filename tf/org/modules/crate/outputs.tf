@@ -3,10 +3,13 @@ output "merge_settings" {
   value       = module.repository.merge_settings
 }
 
-output "develop_ci_bypass" {
-  description = "The \"Develop CI\" ruleset's name and number of bypass actors, for the settings check."
+output "rulesets" {
+  description = "Each ruleset's name and number of bypass actors, for the settings check."
   value = {
-    ruleset = github_repository_ruleset.develop_ci.name
-    count   = length(local.develop_ci_bypass)
+    for r in [
+      github_repository_ruleset.branch_protection,
+      github_repository_ruleset.develop_ci,
+      github_repository_ruleset.release_tags,
+    ] : r.name => length(r.bypass_actors)
   }
 }
