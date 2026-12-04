@@ -112,6 +112,9 @@ jobs:
 
           open_issue=$(gh issue list --label drift --state open --json number --jq '.[0].number // empty')
 
+          # Reached only when the plan and the settings check both ran: a run that failed
+          # earlier never closes the issue (and reports itself below).
+
           if [ -z "$changes" ] && [ -z "$settings" ] && [ -z "$unchecked" ] && [ -z "$warnings" ]; then
             echo "No drift." >> "$GITHUB_STEP_SUMMARY"
             if [ -n "$open_issue" ]; then
@@ -128,3 +131,23 @@ jobs:
           else
             gh issue create --title "Drift check: GitHub settings and tf/org" --label drift --body-file <(head -c 60000 "$body")
           fi
+
+      # A run that fails or times out compares nothing; without this it would look like a
+      # quiet day.
+      - name: Report a failed run
+        if: failure() || cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          message="The drift check [failed]($RUN_URL) before comparing anything: tf/org and GitHub were not compared. The run's log says which step failed."
+          open_issue=$(gh issue list --label drift --state open --json number --jq '.[0].number // empty')
+          gh label create drift --color B60205 --description "Reported by the drift check" --force
+          if [ -n "$open_issue" ]; then
+            gh issue comment "$open_issue" --body "$message"
+          else
+            gh issue create --title "Drift check: GitHub settings and tf/org" --label drift --body "$message"
+          fi
+          echo "$message" >> "$GITHUB_STEP_SUMMARY"

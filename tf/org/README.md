@@ -68,4 +68,8 @@ deployment policy IDs an import needs).
   `APP_PRIVATE_KEY`) and an AWS role that can only read this state (`AWS_ROLE_ARN`,
   `STATE_BUCKET`; see `../bootstrap/ci.tf`). It reports planned changes (except the
   attributes the App cannot see, `.github/drift/changes.jq`) and failed checks in one issue
-  labelled `drift`, and closes it when a later run is clean. It never applies.
+  labelled `drift`, and closes it when a later run is clean. A run that fails reports that
+  in the same issue. It never applies. GitHub disables a public repository's schedules
+  after 60 days without activity; Dependabot's weekly action updates
+  (`.github/dependabot.yml`) keep this repository active, and a disabled schedule shows
+  as a banner on the Actions page.

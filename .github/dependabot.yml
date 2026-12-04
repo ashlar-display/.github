@@ -1,0 +1,15 @@
+version: 2
+updates:
+  # Keeps the commit-SHA pins in .github/workflows current. Its weekly pull requests also
+  # keep this repository active, so GitHub does not disable the drift job's schedule
+  # (60 days without activity, for public repositories).
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+    groups:
+      github-actions:
+        patterns: ["*"]
