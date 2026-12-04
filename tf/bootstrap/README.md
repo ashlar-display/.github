@@ -7,8 +7,9 @@ applied (see this directory's git history); this configuration keeps its setting
 bucket under `bootstrap.tfstate`.
 
 It also holds the maintainer's AWS identities (`identities.tf`): an IAM user that can only
-use the state bucket's objects, and an `admin` role that user can assume. Everyday
-`tofu` runs use the user; this directory is applied through the role.
+use `../org`'s state (`github.tfstate` and its lock file), and an `admin` role that user
+can assume. Everyday `tofu` runs use the user; this directory, and its state, only through
+the role. The bucket refuses requests without TLS.
 
 `ci.tf` lets the drift job in `.github` read `../org`'s state: GitHub's OIDC provider and
 a role (`ashlar-tofu-drift`) that only jobs in `.github`'s `drift` environment can assume,

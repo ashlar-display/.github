@@ -1,5 +1,5 @@
-# The maintainer's IAM user. Signed in with `aws login`, it can only use the state
-# bucket's objects, which is all the organization configuration needs from AWS. Anything
+# The maintainer's IAM user. Signed in with `aws login`, it can only use the organization
+# configuration's state, which is all that configuration needs from AWS. Anything
 # more goes through the admin role, assumed deliberately (a second profile, or "Switch
 # role" in the console), so a forgotten profile fails safe.
 #
@@ -22,11 +22,16 @@ data "aws_iam_policy_document" "state_access" {
     resources = [aws_s3_bucket.state.arn]
   }
 
-  # State files and their lock files.
+  # The organization configuration's state and its lock file. Not bootstrap.tfstate:
+  # bootstrap/ is applied through the admin role, and whoever can rewrite its state can
+  # change what that role applies.
   statement {
-    sid       = "ReadWriteState"
-    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
-    resources = ["${aws_s3_bucket.state.arn}/*"]
+    sid     = "ReadWriteState"
+    actions = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+    resources = [
+      "${aws_s3_bucket.state.arn}/github.tfstate",
+      "${aws_s3_bucket.state.arn}/github.tfstate.tflock",
+    ]
   }
 }
 
@@ -48,6 +53,13 @@ data "aws_iam_policy_document" "admin_trust" {
     principals {
       type        = "AWS"
       identifiers = [aws_iam_user.maintainer.arn]
+    }
+
+    # Only from a session signed in with MFA (`aws login` and the console both ask for it).
+    condition {
+      test     = "Bool"
+      variable = "aws:MultiFactorAuthPresent"
+      values   = ["true"]
     }
   }
 }
