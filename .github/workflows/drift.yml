@@ -1,0 +1,156 @@
+name: Drift
+
+# Compares the organization's GitHub settings with tf/org, read-only: plans with a
+# read-only GitHub App and reads the state through an AWS role that can do nothing else.
+# Drift and settings differences are reported in one issue labelled `drift`, closed again
+# by the next clean run. Nothing is applied.
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: drift
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write # the AWS role (OIDC)
+  issues: write # the drift issue, with this workflow's own token
+
+env:
+  AWS_REGION: eu-north-1
+
+jobs:
+  drift:
+    name: Drift
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Holds the App key and is the only subject the AWS role trusts; deploys from develop.
+    environment: drift
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          # Any 1.13 patch release, like required_version in tf/*/versions.tf.
+          tofu_version: "~1.13.0"
+          tofu_wrapper: false
+
+      - name: GitHub App token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ashlar-display
+
+      - name: AWS credentials
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+
+      - name: Plan
+        working-directory: tf/org
+        env:
+          STATE_BUCKET: ${{ secrets.STATE_BUCKET }}
+          TF_VAR_github_token: ${{ steps.app.outputs.token }}
+        run: |
+          set -euo pipefail
+          tofu init -input=false \
+            -backend-config="bucket=${STATE_BUCKET}" \
+            -backend-config="region=${AWS_REGION}"
+          tofu plan -input=false -lock=false -json -out=drift.tfplan > plan.jsonl
+          tofu show -json drift.tfplan > plan.json
+
+      - name: Report
+        working-directory: tf/org
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          changes=$(jq -r -f ../../.github/drift/changes.jq plan.json)
+          # Exit 1: differences; exit 2: the check could not run. Both print what to report.
+          settings_status=0
+          settings=$(jq '.planned_values.outputs.settings_check.value' plan.json \
+            | GH_TOKEN="$APP_TOKEN" ../../.github/drift/settings.sh) || settings_status=$?
+          unchecked=""
+          if [ "$settings_status" -ge 2 ]; then
+            unchecked=$settings
+            settings=""
+          fi
+          # Warnings from the plan (deprecations and the like) are not drift; reported so
+          # they are seen, in their own section.
+          warnings=$(jq -r 'select(.type == "diagnostic" and .diagnostic.severity == "warning")
+            | .diagnostic | "#### \(.summary)\n\n```\n\(.detail)\n```"' plan.jsonl)
+
+          body=$(mktemp)
+          {
+            echo "Found by the daily drift check ([run]($RUN_URL))."
+            if [ -n "$changes" ]; then
+              printf '\n### Planned changes\n\nApplying tf/org would change:\n\n%s\n' "$changes"
+            fi
+            if [ -n "$settings" ]; then
+              # shellcheck disable=SC2016 # the backticks are a Markdown code fence
+              printf '\n### Settings\n\nGitHub differs from tf/org:\n\n```\n%s\n```\n' "$settings"
+            fi
+            if [ -n "$changes" ] || [ -n "$settings" ]; then
+              printf '\nEither apply tf/org to undo the change, or change tf/org to match it.\n'
+            fi
+            if [ -n "$unchecked" ]; then
+              # shellcheck disable=SC2016 # the backticks are a Markdown code fence
+              printf '\n### Not checked\n\nThe settings check could not run: merge settings and rulesets were not compared.\n\n```\n%s\n```\n' "$unchecked"
+            fi
+            if [ -n "$warnings" ]; then
+              printf '\n### Plan warnings\n\nNot drift, but worth fixing:\n\n%s\n' "$warnings"
+            fi
+          } > "$body"
+
+          open_issue=$(gh issue list --label drift --state open --json number --jq '.[0].number // empty')
+
+          # Reached only when the plan and the settings check both ran: a run that failed
+          # earlier never closes the issue (and reports itself below).
+
+          if [ -z "$changes" ] && [ -z "$settings" ] && [ -z "$unchecked" ] && [ -z "$warnings" ]; then
+            echo "No drift." >> "$GITHUB_STEP_SUMMARY"
+            if [ -n "$open_issue" ]; then
+              gh issue close "$open_issue" --comment "No drift in [the latest check]($RUN_URL)."
+            fi
+            exit 0
+          fi
+
+          head -c 60000 "$body" >> "$GITHUB_STEP_SUMMARY"
+          gh label create drift --color B60205 --description "Reported by the drift check" --force
+          if [ -n "$open_issue" ]; then
+            gh issue edit "$open_issue" --body-file <(head -c 60000 "$body")
+            gh issue comment "$open_issue" --body "Still drifting in [the latest check]($RUN_URL); the description is updated."
+          else
+            gh issue create --title "Drift check: GitHub settings and tf/org" --label drift --body-file <(head -c 60000 "$body")
+          fi
+
+      # A run that fails or times out compares nothing; without this it would look like a
+      # quiet day.
+      - name: Report a failed run
+        if: failure() || cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          message="The drift check [failed]($RUN_URL) before comparing anything: tf/org and GitHub were not compared. The run's log says which step failed."
+          open_issue=$(gh issue list --label drift --state open --json number --jq '.[0].number // empty')
+          gh label create drift --color B60205 --description "Reported by the drift check" --force
+          if [ -n "$open_issue" ]; then
+            gh issue comment "$open_issue" --body "$message"
+          else
+            gh issue create --title "Drift check: GitHub settings and tf/org" --label drift --body "$message"
+          fi
+          echo "$message" >> "$GITHUB_STEP_SUMMARY"

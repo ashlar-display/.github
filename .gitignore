@@ -1,1 +1,9 @@
 .idea/
+
+# OpenTofu
+.terraform/
+*.tfplan
+*.tfstate
+*.tfstate.*
+*.tfvars
+backend.hcl

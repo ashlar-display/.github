@@ -1,0 +1,78 @@
+name: OpenTofu
+
+on:
+  pull_request:
+    paths:
+      - "tf/**"
+      - ".github/drift/**"
+      - ".github/workflows/**"
+  push:
+    branches: [develop, main]
+    paths:
+      - "tf/**"
+      - ".github/drift/**"
+      - ".github/workflows/**"
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Format and validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          # Any 1.13 patch release, like required_version in tf/*/versions.tf.
+          tofu_version: "~1.13.0"
+          tofu_wrapper: false
+
+      - name: Format
+        run: tofu fmt -check -recursive -diff tf
+
+      # No backend and no credentials: only the configuration and the locked providers.
+      - name: Validate
+        run: |
+          set -euo pipefail
+          for dir in tf/bootstrap tf/org; do
+            echo "::group::$dir"
+            tofu -chdir="$dir" init -backend=false -input=false
+            tofu -chdir="$dir" validate
+            echo "::endgroup::"
+          done
+
+  drift:
+    name: Drift scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # shellcheck and jq come with the runner image.
+      - name: Shellcheck
+        run: shellcheck .github/drift/settings.sh .github/drift/test/run.sh .github/drift/test/bin/gh
+
+      # changes.jq and settings.sh against fixtures, gh stubbed: no network, no token.
+      - name: Test
+        run: .github/drift/test/run.sh
+
+  workflows:
+    name: Workflows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Pinned by version; the Go checksum database verifies the module. actionlint also
+      # runs shellcheck on each `run:` script.
+      - name: actionlint
+        run: |
+          set -euo pipefail
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          "$(go env GOPATH)/bin/actionlint"
