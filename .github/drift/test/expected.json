@@ -1,0 +1,13 @@
+{
+  "owner": "ashlar-display",
+  "repositories": {
+    "piaf": {
+      "settings": { "mergeCommitAllowed": true, "squashMergeAllowed": false },
+      "rulesets": { "Branch protection": 0, "Develop CI": 2 }
+    },
+    "cartouche": {
+      "settings": { "mergeCommitAllowed": true, "squashMergeAllowed": false },
+      "rulesets": { "Branch protection": 0 }
+    }
+  }
+}

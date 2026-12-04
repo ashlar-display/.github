@@ -107,8 +107,11 @@ deployment policy IDs an import needs).
 
 ## CI
 
-- `.github/workflows/tofu.yml`: on pull requests and pushes that touch `tf/`, checks the
-  formatting and validates both configurations (no backend, no credentials).
+- `.github/workflows/tofu.yml`: on pull requests and pushes that touch `tf/`,
+  `.github/drift/` or the workflows, checks the formatting and validates both
+  configurations (no backend, no credentials), runs shellcheck on the drift scripts and
+  their tests (`.github/drift/test/run.sh`: `changes.jq` and `settings.sh` against
+  fixtures, `gh` stubbed), and actionlint on the workflows.
 - `.github/workflows/drift.yml`: daily and on demand, plans this directory read-only, in
   the `drift` environment: a GitHub App token (read-only, `APP_CLIENT_ID` and
   `APP_PRIVATE_KEY`) and an AWS role that can only read this state (`AWS_ROLE_ARN`,

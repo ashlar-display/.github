@@ -4,12 +4,14 @@ on:
   pull_request:
     paths:
       - "tf/**"
-      - ".github/workflows/tofu.yml"
+      - ".github/drift/**"
+      - ".github/workflows/**"
   push:
     branches: [develop, main]
     paths:
       - "tf/**"
-      - ".github/workflows/tofu.yml"
+      - ".github/drift/**"
+      - ".github/workflows/**"
 
 permissions:
   contents: read
@@ -41,3 +43,35 @@ jobs:
             tofu -chdir="$dir" validate
             echo "::endgroup::"
           done
+
+  drift:
+    name: Drift scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # shellcheck and jq come with the runner image.
+      - name: Shellcheck
+        run: shellcheck .github/drift/settings.sh .github/drift/test/run.sh .github/drift/test/bin/gh
+
+      # changes.jq and settings.sh against fixtures, gh stubbed: no network, no token.
+      - name: Test
+        run: .github/drift/test/run.sh
+
+  workflows:
+    name: Workflows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Pinned by version; the Go checksum database verifies the module. actionlint also
+      # runs shellcheck on each `run:` script.
+      - name: actionlint
+        run: |
+          set -euo pipefail
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          "$(go env GOPATH)/bin/actionlint"

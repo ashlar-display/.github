@@ -1,0 +1,6 @@
+{ "data": {
+  "r0": { "mergeCommitAllowed": true, "squashMergeAllowed": false,
+          "rulesets": { "nodes": [ { "name": "Branch protection", "bypassActors": { "totalCount": 0 } } ] } },
+  "r1": { "mergeCommitAllowed": true, "squashMergeAllowed": false,
+          "rulesets": { "nodes": [ { "name": "Branch protection", "bypassActors": { "totalCount": 0 } },
+                                   { "name": "Develop CI", "bypassActors": { "totalCount": 2 } } ] } } } }

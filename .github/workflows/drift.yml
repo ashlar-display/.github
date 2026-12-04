@@ -97,12 +97,14 @@ jobs:
               printf '\n### Planned changes\n\nApplying tf/org would change:\n\n%s\n' "$changes"
             fi
             if [ -n "$settings" ]; then
+              # shellcheck disable=SC2016 # the backticks are a Markdown code fence
               printf '\n### Settings\n\nGitHub differs from tf/org:\n\n```\n%s\n```\n' "$settings"
             fi
             if [ -n "$changes" ] || [ -n "$settings" ]; then
               printf '\nEither apply tf/org to undo the change, or change tf/org to match it.\n'
             fi
             if [ -n "$unchecked" ]; then
+              # shellcheck disable=SC2016 # the backticks are a Markdown code fence
               printf '\n### Not checked\n\nThe settings check could not run: merge settings and rulesets were not compared.\n\n```\n%s\n```\n' "$unchecked"
             fi
             if [ -n "$warnings" ]; then

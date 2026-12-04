@@ -1,0 +1,5 @@
+cartouche: repository not found
+piaf: squashMergeAllowed is true, expected false
+piaf: "Branch protection" has 1 bypass actors, expected 0
+piaf: ruleset "Develop CI" not found
+piaf: ruleset "Hand-made" is not in tf/org
