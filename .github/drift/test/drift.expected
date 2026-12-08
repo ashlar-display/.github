@@ -11,4 +11,6 @@ cartouche: not on crates.io yet (trusted publishing not checked)
 piaf: trusted publishing only is false on crates.io, expected true
 piaf: 0.8.2 was published from someone/piaf-fork, expected ashlar-display/piaf
 cartouche: not listed in .github/profile/README.md
+piaf: .github/workflows/release-prep.yml on develop does not call ashlar-display/.github's release-prep.yml, pinned by commit
 Settings check: could not read ashlar-display.github.io/src/crates.md: gh: Not Found (HTTP 404) 
+Settings check: could not read piaf/.github/dependabot.yml: gh: Resource not accessible by integration (HTTP 403) 

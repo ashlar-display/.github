@@ -27,7 +27,11 @@ expect "settings.sh: no differences" 0 "$status" /dev/null "$out"
 
 status=0
 out=$(GH_STUB_RESPONSE="$here/drift.response.json" GH_STUB_PVR="$here/pvr.drift.json" CURL_STUB_DIR="$here/crates.io/drift" GH_STUB_CONTENTS="$here/contents/drift" "$drift/settings.sh" <"$here/expected.json") || status=$?
-expect "settings.sh: every kind of difference, and a listing page it cannot read" 2 "$status" "$here/drift.expected" "$out"
+expect "settings.sh: every kind of difference, a listing page and a file it cannot read" 2 "$status" "$here/drift.expected" "$out"
+
+status=0
+out=$(GH_STUB_RESPONSE="$here/clean.response.json" GH_STUB_PVR="$here/pvr.clean.json" GH_STUB_CONTENTS="$here/contents/missing" "$drift/settings.sh" <"$here/expected.json") || status=$?
+expect "settings.sh: a file that is missing" 1 "$status" "$here/missing.expected" "$out"
 
 status=0
 out=$(GH_STUB_RESPONSE="$here/clean.response.json" GH_STUB_PVR="$here/pvr.drift.json" "$drift/settings.sh" <"$here/expected.json") || status=$?
