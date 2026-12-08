@@ -135,12 +135,26 @@ The existing repositories were imported with `import` blocks, removed once appli
 this directory's git history, which also has the commands that list the ruleset and
 deployment policy IDs an import needs).
 
+## Tests
+
+`tofu test` (no credentials, no network; `tofu init -backend=false` first):
+
+- `tests/repository_map.tftest.hcl`: `modules/repository-map`, which checks the
+  repository map for the precondition on the `repositories` output, given maps this
+  configuration must not have (empty, unknown or missing profile, missing and unknown
+  keys, a name also in `unmanaged_repositories`), with the exact error lines.
+- `tests/settings_check.tftest.hcl`: this configuration planned against a mocked GitHub
+  provider; `settings_check` has the shape `settings.sh` reads (each crate on crates.io
+  from its own repository, the three rulesets and where the unattributed-changes flag is
+  expected, the website and `.github` with branch protection only), and `settings.sh`'s
+  fixture (`.github/drift/test/expected.json`) has the same shape.
+
 ## CI
 
 - `.github/workflows/tofu.yml`: on pull requests and pushes that touch `tf/`,
   `.github/drift/` or the workflows, checks the formatting, validates both
-  configurations (no backend, no credentials) and lints them with tflint
-  (`../.tflint.hcl`), runs shellcheck on the drift scripts and
+  configurations (no backend, no credentials), runs `tofu test` here (`tests/`, below)
+  and lints both with tflint (`../.tflint.hcl`), runs shellcheck on the drift scripts and
   their tests (`.github/drift/test/run.sh`: `changes.jq` and `settings.sh` against
   fixtures, `gh` stubbed), and actionlint and zizmor on the workflows.
 - `.github/workflows/drift.yml`: daily and on demand, plans this directory read-only, in

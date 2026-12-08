@@ -99,43 +99,22 @@ locals {
   unmanaged_repositories = {}
 }
 
-# What each profile takes from an entry above. A mistyped profile or key would otherwise
-# do nothing at all: the entry would match no module, or the key would be ignored.
-locals {
-  profiles = {
-    crate      = { required = ["profile", "description", "topics"], optional = ["homepage", "required_checks"] }
-    site       = { required = ["profile", "description", "topics"], optional = ["homepage"] }
-    "org-meta" = { required = ["profile", "description", "topics"], optional = ["homepage"] }
-  }
-
-  repository_errors = concat(
-    length(local.repositories) == 0 ? ["no repositories: every one would be destroyed"] : [],
-    flatten([
-      for name, repo in local.repositories : (
-        contains(keys(local.profiles), try(repo.profile, ""))
-        ? concat(
-          [for key in setsubtract(local.profiles[repo.profile].required, keys(repo)) : "${name}: ${key} is missing"],
-          [for key in setsubtract(keys(repo), concat(local.profiles[repo.profile].required, local.profiles[repo.profile].optional)) : "${name}: ${key} is not a setting of the ${repo.profile} profile"],
-        )
-        : ["${name}: profile ${jsonencode(try(repo.profile, null))} is not one of ${join(", ", keys(local.profiles))}"]
-      )
-    ]),
-    [for name in keys(local.unmanaged_repositories) : "${name}: both managed and listed in unmanaged_repositories" if contains(keys(local.repositories), name)],
-  )
+# The map's checks (profiles, their keys, overlap with unmanaged_repositories) live in
+# modules/repository-map, where tests can reach them.
+module "repository_map" {
+  source       = "./modules/repository-map"
+  repositories = local.repositories
+  unmanaged    = local.unmanaged_repositories
 }
 
 # Fails the plan, unlike a check block, which only warns.
 output "repositories" {
   description = "The managed repositories by profile."
-  value = {
-    for profile in keys(local.profiles) : profile => sort([
-      for name, repo in local.repositories : name if try(repo.profile, null) == profile
-    ])
-  }
+  value       = module.repository_map.by_profile
 
   precondition {
-    condition     = length(local.repository_errors) == 0
-    error_message = "The repository map is invalid:\n${join("\n", local.repository_errors)}"
+    condition     = length(module.repository_map.errors) == 0
+    error_message = "The repository map is invalid:\n${join("\n", module.repository_map.errors)}"
   }
 }
 

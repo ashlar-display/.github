@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   check:
-    name: Format, validate and lint
+    name: Format, validate, test and lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -44,6 +44,11 @@ jobs:
             tofu -chdir="$dir" validate
             echo "::endgroup::"
           done
+
+      # tf/org/tests: the repository map's checks, and settings_check's shape (with
+      # settings.sh's fixture) on a plan against a mocked provider. Initialized above.
+      - name: Test
+        run: tofu -chdir=tf/org test
 
       # Both configurations and their modules, with tf/.tflint.hcl; any warning fails.
       # Pinned by version; the Go checksum database verifies the module.
