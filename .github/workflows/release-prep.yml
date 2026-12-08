@@ -11,6 +11,7 @@
 #       with:
 #         bump: ${{ inputs.bump }}
 #         nested-lockfiles: fuzz/Cargo.toml   # only where the crate has one
+#         private-dependencies: heapless      # only where one is not in the public API
 #
 # The github context is the caller's: github.repository, github.ref and the token are
 # those of the crate repository.
@@ -28,6 +29,14 @@ on:
           Manifests of nested workspaces with a tracked Cargo.lock that records this crate
           through a path dependency (fuzz/Cargo.toml, examples/simulate/Cargo.toml),
           separated by whitespace; only this crate's entry in each lock file is updated
+        required: false
+        type: string
+        default: ''
+      private-dependencies:
+        description: >-
+          Normal dependencies (by the name the crate uses for them) that appear nowhere in
+          its public API, separated by whitespace; every other normal dependency counts as
+          public, and a requirement on it that drops a breaking release is a breaking change
         required: false
         type: string
         default: ''
@@ -99,6 +108,183 @@ jobs:
         with:
           tool: cargo-semver-checks
 
+      # cargo semver-checks compares only the crate's own API, in which a dependency's
+      # type is a path, the same whichever release of the dependency it resolves to: a
+      # public dependency moved to an incompatible release passes as "no semver update
+      # required" (hdmi-hal 0.4.1, yanked; plumbob 0.1.3). Two signs of a breaking change
+      # it cannot see are looked for here, against the release tag v$CURRENT:
+      # - a normal dependency whose requirement no longer accepts a breaking release
+      #   (0.y for 0.x, the major from 1.0) that the released requirement accepted
+      #   (^0.6 → ^0.7, >=0.4.3, <0.7 → >=0.5, <0.7); widening one (<0.6 → <0.7) is
+      #   not breaking by itself but can break old dependents, and is a warning;
+      # - a `### Breaking changes` heading under [Unreleased] in CHANGELOG.md.
+      # Either one makes the release at least breaking: minor on 0.x, major from 1.0.
+      - name: Find breaking changes cargo semver-checks cannot see
+        id: breaking
+        env:
+          PRIVATE_DEPENDENCIES: ${{ inputs.private-dependencies }}
+        run: |
+          CURRENT=$(grep '^version = ' Cargo.toml | head -1 | sed 's/version = "\(.*\)"/\1/')
+          NAME=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].name')
+
+          if ! git rev-parse -q --verify "refs/tags/v$CURRENT" >/dev/null; then
+            # Fine for a first release; the next step stops any other.
+            echo "No tag v$CURRENT: nothing released to compare with."
+            echo "tag=missing" >> "$GITHUB_OUTPUT"
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "tag=found" >> "$GITHUB_OUTPUT"
+          FOUND=false
+
+          if awk '/^## \[Unreleased\]/ { u = 1; next }
+                  /^## / { u = 0 }
+                  u && /^### Breaking changes[[:space:]]*$/ { f = 1 }
+                  END { exit !f }' CHANGELOG.md; then
+            echo "::notice::CHANGELOG.md has a '### Breaking changes' heading under [Unreleased]."
+            FOUND=true
+          fi
+
+          # The normal dependencies (not dev or build; optional and target-specific ones
+          # included), as name, target and requirement.
+          normal_deps() {
+            cargo metadata --no-deps --format-version 1 --manifest-path "$1" |
+              jq -r --arg name "$NAME" '.packages[] | select(.name == $name)
+                | .dependencies[] | select(.kind == null)
+                | [(.rename // .name), (.target // "*"), .req] | @tsv'
+          }
+          git worktree add -q --detach "$RUNNER_TEMP/released" "v$CURRENT"
+          normal_deps "$RUNNER_TEMP/released/Cargo.toml" > "$RUNNER_TEMP/deps-released.tsv"
+          normal_deps Cargo.toml > "$RUNNER_TEMP/deps-develop.tsv"
+
+          # Each requirement becomes the range of breaking releases it accepts, as a
+          # half-open interval [lowest, past highest) of their first versions (1.0.0,
+          # 0.7.0, 0.0.3), from Cargo's rules for ^, ~, =, wildcards and comparisons.
+          python3 -I - "$RUNNER_TEMP/deps-released.tsv" "$RUNNER_TEMP/deps-develop.tsv" \
+              "$PRIVATE_DEPENDENCIES" > "$RUNNER_TEMP/deps-report.tsv" <<'PY'
+          import sys
+
+          INF = (1 << 62, 0, 0)
+
+          def version(text):
+              nums = []
+              for part in text.split("-")[0].split("+")[0].split("."):
+                  if part in ("*", "x", "X", ""):
+                      break
+                  nums.append(int(part))
+              return nums
+
+          def full(nums):
+              return tuple((nums + [0, 0, 0])[:3])
+
+          def bump(nums, i):
+              v = list(full(nums))
+              v[i] += 1
+              return tuple(v[: i + 1] + [0] * (2 - i))
+
+          def comparator(text):
+              text = text.strip()
+              for op in (">=", "<=", ">", "<", "=", "^", "~"):
+                  if text.startswith(op):
+                      rest = text[len(op):].strip()
+                      break
+              else:
+                  op, rest = ("=" if "*" in text or text.lower().startswith("x") else "^"), text
+              n = version(rest)
+              if not n:  # *
+                  return (0, 0, 0), INF
+              if op == "^":
+                  if n[0] > 0 or len(n) == 1:
+                      return full(n), bump(n, 0)
+                  if n[1] > 0 or len(n) == 2:
+                      return full(n), bump(n, 1)
+                  return full(n), bump(n, 2)
+              if op == "~":
+                  return full(n), bump(n, 0 if len(n) == 1 else 1)
+              if op == "=":
+                  return full(n), bump(n, len(n) - 1)
+              if op == ">=":
+                  return full(n), INF
+              if op == ">":
+                  return bump(n, len(n) - 1), INF
+              if op == "<":
+                  return (0, 0, 0), full(n)
+              return (0, 0, 0), bump(n, len(n) - 1)  # <=
+
+          def epoch(v):
+              a, b, c = v
+              return (a, 0, 0) if a else (0, b, 0) if b else (0, 0, c)
+
+          def next_epoch(e):
+              a, b, c = e
+              return (a + 1, 0, 0) if a else (0, b + 1, 0) if b else (0, 0, c + 1)
+
+          def epochs(req):
+              lo, hi = (0, 0, 0), INF
+              for part in req.split(","):
+                  l, h = comparator(part)
+                  lo, hi = max(lo, l), min(hi, h)
+              if hi == INF:
+                  return epoch(lo), INF
+              return epoch(lo), (hi if epoch(hi) == hi else next_epoch(epoch(hi)))
+
+          def load(path):
+              deps = {}
+              with open(path) as f:
+                  for line in f:
+                      name, target, req = line.rstrip("\n").split("\t")
+                      deps[(name, target)] = req
+              return deps
+
+          released, develop = load(sys.argv[1]), load(sys.argv[2])
+          private = set(sys.argv[3].split())
+          known = {name for name, _ in released} | {name for name, _ in develop}
+          for name in sorted(private - known):
+              print(f"unknown\t{name}\t-\t-\t-")
+          for key in sorted(released.keys() | develop.keys()):
+              name, target = key
+              old, new = released.get(key, "-"), develop.get(key, "-")
+              if old == new:
+                  continue
+              if old == "-":
+                  kind = "added"
+              elif new == "-":
+                  kind = "removed"
+              else:
+                  (olo, ohi), (nlo, nhi) = epochs(old), epochs(new)
+                  if nlo > olo or nhi < ohi:
+                      kind = "breaking"
+                  elif nlo < olo or nhi > ohi:
+                      kind = "widened"
+                  else:
+                      kind = "changed"
+              if name in private and kind in ("breaking", "widened"):
+                  kind = "private"
+              print(f"{kind}\t{name}\t{target}\t{old}\t{new}")
+          PY
+
+          while IFS=$'\t' read -r kind dep target old new; do
+            where=""
+            [ "$target" != "*" ] && where=" (target $target)"
+            case "$kind" in
+              unknown )
+                echo "::error::private-dependencies names '${dep}', which is not a normal dependency of ${NAME}."
+                exit 1 ;;
+              breaking )
+                echo "::notice::${dep}${where}: '${old}' → '${new}' no longer accepts a breaking release of it that v${CURRENT} accepted."
+                FOUND=true ;;
+              widened )
+                echo "::warning::${dep}${where}: '${old}' → '${new}' accepts more breaking releases of it. Not breaking by itself, but it can break old dependents: check the baseline build before releasing it as a patch." ;;
+              private )
+                echo "${dep}${where}: '${old}' → '${new}' (listed as private, not counted)." ;;
+              * )
+                echo "${dep}${where}: ${kind}, '${old}' → '${new}'." ;;
+            esac
+          done < "$RUNNER_TEMP/deps-report.tsv"
+
+          echo "found=$FOUND" >> "$GITHUB_OUTPUT"
+          echo "Breaking changes cargo semver-checks cannot see: $FOUND"
+
       - name: Determine bump type and new version
         id: version
         env:
@@ -106,6 +292,8 @@ jobs:
           # answers curl's default one with 403.
           CRATES_IO_UA: ${{ github.repository }} release-prep workflow (https://github.com/${{ github.repository }})
           BUMP: ${{ inputs.bump }}
+          RELEASE_TAG: ${{ steps.breaking.outputs.tag }}
+          BREAKING_FOUND: ${{ steps.breaking.outputs.found }}
         run: |
           CURRENT=$(grep '^version = ' Cargo.toml | head -1 | sed 's/version = "\(.*\)"/\1/')
           MAJOR=$(echo "$CURRENT" | cut -d. -f1)
@@ -180,6 +368,12 @@ jobs:
               exit 1 ;;
           esac
 
+          # A breaking change found by the step before: minor on 0.x, major from 1.0.
+          if [ "$MAJOR" = "0" ]; then BREAKING=minor; else BREAKING=major; fi
+          rank() {
+            case "$1" in none) echo 0 ;; patch) echo 1 ;; minor) echo 2 ;; major) echo 3 ;; esac
+          }
+
           if [ "$FIRST" = true ]; then
             if [ "$BUMP" != "auto" ]; then
               echo "::error::${NAME} is not on crates.io yet: its first release takes the version in Cargo.toml (${CURRENT}). Run with bump 'auto'."
@@ -187,6 +381,17 @@ jobs:
             fi
             BUMP=none
             echo "First release of ${NAME}: releasing ${CURRENT} as set in Cargo.toml."
+          elif [ "$RELEASE_TAG" != found ]; then
+            echo "::error::Tag v${CURRENT} not found, so the release cannot be compared with what was released."
+            exit 1
+          elif [ "$BREAKING_FOUND" = true ] && [ "$BUMP" = "auto" ]; then
+            # The highest bump auto picks (1.0.0 is a deliberate decision): nothing left
+            # for cargo semver-checks to decide.
+            BUMP=$BREAKING
+            echo "Breaking changes found above: bump $BUMP."
+          elif [ "$BREAKING_FOUND" = true ] && [ "$(rank "$BUMP")" -lt "$(rank "$BREAKING")" ]; then
+            echo "::error::'$BUMP' is not a breaking release, and the changes listed above are breaking: choose '$BREAKING'."
+            exit 1
           elif [ "$BUMP" = "auto" ]; then
             echo "Running cargo semver-checks to determine required bump..."
             if semver_check patch; then
@@ -206,10 +411,16 @@ jobs:
               echo "::error::Cannot bump a 0.x crate to 1.0.0 via this workflow — stabilising to 1.0.0 is a deliberate decision. Update Cargo.toml manually."
               exit 1
             fi
-            echo "Validating requested bump type: $BUMP"
-            if ! semver_check "$BUMP"; then
-              echo "::error::semver-checks reports '$BUMP' is insufficient for the API changes present. Choose a higher bump type."
-              exit 1
+            if [ "$MAJOR" = "0" ] && [ "$BUMP" = "minor" ]; then
+              # Breaking on 0.x. cargo semver-checks takes --release-type minor
+              # literally and would refuse the breaking changes this release is for.
+              echo "Requested bump minor: a breaking release of a 0.x crate, so any API change fits."
+            else
+              echo "Validating requested bump type: $BUMP"
+              if ! semver_check "$BUMP"; then
+                echo "::error::semver-checks reports '$BUMP' is insufficient for the API changes present. Choose a higher bump type."
+                exit 1
+              fi
             fi
           fi
 
