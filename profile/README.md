@@ -41,6 +41,7 @@ Test support           simulated sink · conformance checks                   ma
 | [hdmi-hal-async](https://github.com/ashlar-display/hdmi-hal-async)       | Hardware abstraction | Async companion to hdmi-hal                                                           | [![crates.io](https://img.shields.io/crates/v/hdmi-hal-async.svg)](https://crates.io/crates/hdmi-hal-async)       |
 | [hdmi-hal-i2c-dev](https://github.com/ashlar-display/hdmi-hal-i2c-dev)   | Hardware abstraction | Linux userspace backend over `/dev/i2c-N`, for development and validation             | [![crates.io](https://img.shields.io/crates/v/hdmi-hal-i2c-dev.svg)](https://crates.io/crates/hdmi-hal-i2c-dev)   |
 | [maquette](https://github.com/ashlar-display/maquette)                   | Test support         | Simulated HDMI sink for tests, and conformance checks for hdmi-hal implementations    | [![crates.io](https://img.shields.io/crates/v/maquette.svg)](https://crates.io/crates/maquette)                   |
+| [ashlar](https://github.com/ashlar-display/ashlar)| Umbrella/Facade crate | The umbrella facade crate, allowing for a single dependency import with modules | [![crates.io](https://img.shields.io/crates/v/ashlar.svg)](https://crates.io/crates/ashlar) |
 
 ## Principles
 
