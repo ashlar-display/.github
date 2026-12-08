@@ -81,6 +81,37 @@ jobs:
         with:
           toolchain: stable
 
+      # The crate is the package of the root Cargo.toml, read through cargo: its name,
+      # its version (a plain X.Y.Z, which this workflow bumps) and its library target,
+      # whose name the rustdoc JSON file takes.
+      - name: Read the crate
+        id: crate
+        run: |
+          MANIFEST="$(pwd -P)/Cargo.toml"
+          ROOT=$(cargo metadata --no-deps --format-version 1 |
+            jq -c --arg manifest "$MANIFEST" '[.packages[] | select(.manifest_path == $manifest)]')
+          if [ "$(jq length <<< "$ROOT")" != 1 ]; then
+            echo "::error::The root Cargo.toml is not a package (a virtual workspace?): this workflow releases the package of the root manifest."
+            exit 1
+          fi
+          NAME=$(jq -r '.[0].name' <<< "$ROOT")
+          VERSION=$(jq -r '.[0].version' <<< "$ROOT")
+          LIB=$(jq -r '[.[0].targets[] | select(any(.kind[]; . == "lib" or . == "rlib" or . == "proc-macro"))][0].name // ""' <<< "$ROOT")
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::${NAME}'s version is ${VERSION}: this workflow bumps a plain X.Y.Z version."
+            exit 1
+          fi
+          if [ -z "$LIB" ]; then
+            echo "::error::${NAME} has no library target for cargo semver-checks to check."
+            exit 1
+          fi
+          {
+            echo "name=$NAME"
+            echo "version=$VERSION"
+            echo "lib=${LIB//-/_}"
+          } >> "$GITHUB_OUTPUT"
+          echo "${NAME} ${VERSION} (library ${LIB})"
+
       - name: Cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -118,11 +149,10 @@ jobs:
       - name: Find breaking changes cargo semver-checks cannot see
         id: breaking
         env:
+          NAME: ${{ steps.crate.outputs.name }}
+          CURRENT: ${{ steps.crate.outputs.version }}
           PRIVATE_DEPENDENCIES: ${{ inputs.private-dependencies }}
         run: |
-          CURRENT=$(grep '^version = ' Cargo.toml | head -1 | sed 's/version = "\(.*\)"/\1/')
-          NAME=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].name')
-
           if ! git rev-parse -q --verify "refs/tags/v$CURRENT" >/dev/null; then
             # Fine for a first release; the next step stops any other.
             echo "No tag v$CURRENT: nothing released to compare with."
@@ -315,8 +345,10 @@ jobs:
           BUMP: ${{ inputs.bump }}
           RELEASE_TAG: ${{ steps.breaking.outputs.tag }}
           BREAKING_FOUND: ${{ steps.breaking.outputs.found }}
+          NAME: ${{ steps.crate.outputs.name }}
+          CURRENT: ${{ steps.crate.outputs.version }}
+          LIB: ${{ steps.crate.outputs.lib }}
         run: |
-          CURRENT=$(grep '^version = ' Cargo.toml | head -1 | sed 's/version = "\(.*\)"/\1/')
           MAJOR=$(echo "$CURRENT" | cut -d. -f1)
           MINOR=$(echo "$CURRENT" | cut -d. -f2)
           PATCH=$(echo "$CURRENT" | cut -d. -f3)
@@ -326,8 +358,6 @@ jobs:
           # `bash -e` does not stop on a failing command.
           locked_rustdoc() {
             [ -n "${BASELINE_JSON:-}" ] && return 0
-            local crate
-            crate=$(grep '^name = ' Cargo.toml | head -1 | sed 's/name = "\(.*\)"/\1/' | tr - _)
             if ! git rev-parse -q --verify "refs/tags/v$CURRENT" >/dev/null; then
               echo "::error::Tag v$CURRENT not found, so the released baseline cannot be built."
               exit 1
@@ -343,8 +373,8 @@ jobs:
                 exit 1
               fi
             done
-            BASELINE_JSON="$RUNNER_TEMP/baseline-target/doc/$crate.json"
-            CURRENT_JSON="$RUNNER_TEMP/current-target/doc/$crate.json"
+            BASELINE_JSON="$RUNNER_TEMP/baseline-target/doc/$LIB.json"
+            CURRENT_JSON="$RUNNER_TEMP/current-target/doc/$LIB.json"
           }
 
           # Succeeds when the API changes fit release type $1 and fails when they need
@@ -378,7 +408,6 @@ jobs:
 
           # First release: there is nothing on crates.io for semver-checks to compare
           # against, so the version in Cargo.toml is released as it stands.
-          NAME=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].name')
           STATUS=$(curl -sS -A "$CRATES_IO_UA" -o /dev/null -w '%{http_code}' \
             "https://crates.io/api/v1/crates/${NAME}")
           case "$STATUS" in
@@ -472,7 +501,6 @@ jobs:
             echo "current=$CURRENT"
             echo "new=$NEW"
             echo "bump=$BUMP"
-            echo "name=$NAME"
           } >> "$GITHUB_OUTPUT"
           echo "Current: $CURRENT → New: $NEW (bump: $BUMP)"
 
@@ -480,15 +508,41 @@ jobs:
         env:
           NEW: ${{ steps.version.outputs.new }}
         run: |
-          sed -i "s/^version = \"[0-9]*\.[0-9]*\.[0-9]*\"/version = \"${NEW}\"/" Cargo.toml
+          # Only the version line of [package]: a `version =` line in a dependency's own
+          # table ([dependencies.foo]) is that dependency's requirement.
+          if ! awk -v new="$NEW" '
+              /^[[:space:]]*\[/ { in_package = ($0 ~ /^[[:space:]]*\[package\][[:space:]]*(#.*)?$/) }
+              in_package && !done && /^[[:space:]]*version[[:space:]]*=[[:space:]]*"[^"]*"/ {
+                sub(/"[^"]*"/, "\"" new "\""); done = 1
+              }
+              { print }
+              END { exit !done }' Cargo.toml > Cargo.toml.tmp; then
+            echo "::error::Cargo.toml has no version = \"…\" line under [package] to bump (an inherited version.workspace?)."
+            exit 1
+          fi
+          mv Cargo.toml.tmp Cargo.toml
+          GOT=$(cargo metadata --no-deps --format-version 1 |
+            jq -r --arg manifest "$(pwd -P)/Cargo.toml" '.packages[] | select(.manifest_path == $manifest) | .version')
+          if [ "$GOT" != "$NEW" ]; then
+            echo "::error::After the bump cargo reads the version as '${GOT}', not ${NEW}."
+            exit 1
+          fi
 
       - name: Update CHANGELOG.md
         env:
           NEW: ${{ steps.version.outputs.new }}
+          # The one heading this step stamps; awk reads it from ENVIRON, where its
+          # backslashes stay as they are (awk -v would take them as escapes).
+          HEADING: '^## \[Unreleased\][[:space:]]*$'
         run: |
           TODAY=$(date -u +%Y-%m-%d)
-          if ! grep -q '^## \[Unreleased\]' CHANGELOG.md; then
-            echo "::error::CHANGELOG.md has no '## [Unreleased]' section — add one before releasing."
+          if [ ! -f CHANGELOG.md ]; then
+            echo "::error::There is no CHANGELOG.md."
+            exit 1
+          fi
+          COUNT=$(grep -c "$HEADING" CHANGELOG.md || true)
+          if [ "$COUNT" != 1 ]; then
+            echo "::error::CHANGELOG.md has ${COUNT} lines '## [Unreleased]' (exactly that, trailing spaces allowed): it needs exactly one before releasing."
             exit 1
           fi
           # A section for this version means it was prepared already (e.g. a first
@@ -501,9 +555,14 @@ jobs:
           # that section empty for the next cycle. The original blank line that
           # followed [Unreleased] becomes the separator before the content.
           awk -v new_hdr="## [${NEW}] - ${TODAY}" '
-            /^## \[Unreleased\]$/ { print; print ""; print new_hdr; next }
+            $0 ~ ENVIRON["HEADING"] { print "## [Unreleased]"; print ""; print new_hdr; next }
             { print }
-          ' CHANGELOG.md > CHANGELOG.md.tmp && mv CHANGELOG.md.tmp CHANGELOG.md
+          ' CHANGELOG.md > CHANGELOG.md.tmp
+          mv CHANGELOG.md.tmp CHANGELOG.md
+          if ! grep -qxF "## [${NEW}] - ${TODAY}" CHANGELOG.md; then
+            echo "::error::The '## [${NEW}] - ${TODAY}' header did not get into CHANGELOG.md."
+            exit 1
+          fi
 
       - name: Refresh Cargo.lock
         # Runs without --locked so Cargo regenerates the lock file to reflect
