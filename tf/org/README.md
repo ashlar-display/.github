@@ -141,10 +141,11 @@ deployment policy IDs an import needs).
   `.github/drift/` or the workflows, checks the formatting and validates both
   configurations (no backend, no credentials), runs shellcheck on the drift scripts and
   their tests (`.github/drift/test/run.sh`: `changes.jq` and `settings.sh` against
-  fixtures, `gh` stubbed), and actionlint on the workflows.
+  fixtures, `gh` stubbed), and actionlint and zizmor on the workflows.
 - `.github/workflows/drift.yml`: daily and on demand, plans this directory read-only, in
   the `drift` environment: a GitHub App token (read-only, `APP_CLIENT_ID` and
-  `APP_PRIVATE_KEY`) and an AWS role that can only read this state (`AWS_ROLE_ARN`,
+  `APP_PRIVATE_KEY`; the token asks for the App's read permissions by name, so a later
+  grant to the App does not reach it) and an AWS role that can only read this state (`AWS_ROLE_ARN`,
   `STATE_BUCKET`; see `../bootstrap/ci.tf`). It reports planned changes (except the
   attributes the App cannot see, `.github/drift/changes.jq`) and failed checks in one issue
   labelled `drift`, and closes it when a later run is clean. A run that fails reports that
@@ -155,4 +156,6 @@ deployment policy IDs an import needs).
 - Versions: Dependabot updates the provider pins and lock files in `tf/bootstrap` and
   `tf/org` weekly (`opentofu` ecosystem). The workflows install the latest OpenTofu
   release that `required_version` allows (`~1.13.0`); a new minor version is raised by
-  hand in `tf/*/versions.tf` and the two workflows.
+  hand in `tf/*/versions.tf` and the two workflows. actionlint and zizmor are pinned by
+  version in `tofu.yml` and raised by hand; Dependabot updates zizmor's action, not the
+  zizmor it runs.

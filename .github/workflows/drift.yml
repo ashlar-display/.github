@@ -46,7 +46,16 @@ jobs:
         with:
           client-id: ${{ vars.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
-          owner: ashlar-display
+          # Every repository: the plan and the settings check read them all, and the check
+          # looks for repositories tf/org does not declare.
+          owner: ashlar-display # zizmor: ignore[github-app]
+          # The App's own permissions, all read: should the App ever be granted more, this
+          # token still is not.
+          permission-administration: read
+          permission-contents: read
+          permission-environments: read
+          permission-metadata: read
+          permission-pages: read
 
       - name: AWS credentials
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
