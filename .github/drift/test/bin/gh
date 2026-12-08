@@ -4,8 +4,9 @@
 #     or fails without a response when $GH_STUB_RESPONSE is empty.
 #   gh api repos/<owner>/<repo>/private-vulnerability-reporting --jq .enabled: prints the
 #     repository's value from $GH_STUB_PVR, or fails like a 403 when it has none.
-#   gh api -H "Accept: application/vnd.github.raw" repos/<owner>/<repo>/contents/<path>:
-#     prints $GH_STUB_CONTENTS/<repo>/<path>, or fails like a 404 when there is none.
+#   gh api -H "Accept: application/vnd.github.raw" repos/<owner>/<repo>/contents/<path>[?ref=<ref>]:
+#     prints $GH_STUB_CONTENTS/<repo>/<path> (<repo>@<ref>/<path> with a ref), fails like a
+#     403 when there is a <path>.403 instead, or like a 404 when there is neither.
 set -euo pipefail
 if [ "$1 $2" = "api graphql" ]; then
   if [ -z "${GH_STUB_RESPONSE:-}" ]; then
@@ -27,11 +28,19 @@ if [[ "$2" =~ ^repos/[^/]+/([^/]+)/private-vulnerability-reporting$ ]]; then
   echo "gh: Resource not accessible by integration (HTTP 403)" >&2
   exit 1
 fi
-if [ "$2 $3" = "-H Accept: application/vnd.github.raw" ] && [[ "$4" =~ ^repos/[^/]+/([^/]+)/contents/(.+)$ ]]; then
-  file="$GH_STUB_CONTENTS/${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
+if [ "$2 $3" = "-H Accept: application/vnd.github.raw" ] && [[ "$4" =~ ^repos/[^/]+/([^/]+)/contents/([^?]+)(\?ref=(.+))?$ ]]; then
+  repo="${BASH_REMATCH[1]}"
+  if [ -n "${BASH_REMATCH[4]}" ]; then
+    repo+="@${BASH_REMATCH[4]}"
+  fi
+  file="$GH_STUB_CONTENTS/$repo/${BASH_REMATCH[2]}"
   if [ -f "$file" ]; then
     cat "$file"
     exit 0
+  fi
+  if [ -f "$file.403" ]; then
+    echo "gh: Resource not accessible by integration (HTTP 403)" >&2
+    exit 1
   fi
   echo "gh: Not Found (HTTP 404)" >&2
   exit 1

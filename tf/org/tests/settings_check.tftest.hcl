@@ -33,9 +33,9 @@ run "settings_check" {
   }
   assert {
     condition = alltrue([for repo in values(output.settings_check.repositories) :
-      jsonencode(sort(keys(repo))) == jsonencode(["crates_io", "private_vulnerability_reporting", "rulesets", "settings"])
+      jsonencode(sort(keys(repo))) == jsonencode(["crates_io", "files", "private_vulnerability_reporting", "rulesets", "settings"])
     ])
-    error_message = "Every repository has settings, rulesets, private_vulnerability_reporting and crates_io"
+    error_message = "Every repository has settings, rulesets, private_vulnerability_reporting, crates_io and files"
   }
 
   # Crates: on crates.io from their own repository, the three rulesets, and the flag
@@ -55,14 +55,26 @@ run "settings_check" {
     ])
     error_message = "Every crate's rulesets"
   }
+  assert {
+    condition = alltrue([for name in output.repositories.crate :
+      jsonencode(sort(keys(output.settings_check.repositories[name].files))) == jsonencode([".github/dependabot.yml", ".github/workflows/release-prep.yml"])
+      && output.settings_check.repositories[name].files[".github/workflows/release-prep.yml"].ref == "develop"
+      && can(regex(output.settings_check.repositories[name].files[".github/workflows/release-prep.yml"].pattern,
+      "    uses: ashlar-display/.github/.github/workflows/release-prep.yml@d8b24fbd26cdc4a9966ff9b94c7b7eab24e0ec02 # v1.0.0"))
+      && !can(regex(output.settings_check.repositories[name].files[".github/workflows/release-prep.yml"].pattern,
+      "    uses: ashlar-display/.github/.github/workflows/release-prep.yml@v1.0.0"))
+    ])
+    error_message = "Every crate's files: Dependabot's configuration, and a release-prep.yml on develop that calls the shared one, pinned by commit"
+  }
 
   # The website and this repository: not crates, branch protection only.
   assert {
     condition = alltrue([for name in concat(output.repositories.site, output.repositories["org-meta"]) :
       output.settings_check.repositories[name].crates_io == null
       && jsonencode(keys(output.settings_check.repositories[name].rulesets)) == jsonencode(["Branch protection"])
+      && jsonencode(output.settings_check.repositories[name].files) == jsonencode({ ".github/dependabot.yml" = { ref = null, pattern = null, requires = null } })
     ])
-    error_message = "The website's and .github's crates_io and rulesets"
+    error_message = "The website's and .github's crates_io, rulesets and files"
   }
 
   # Every setting is a GraphQL field name, queried as given.
@@ -84,7 +96,8 @@ run "fixture" {
   }
   assert {
     condition = alltrue([for name, repo in jsondecode(file("../../.github/drift/test/expected.json")).repositories :
-      jsonencode(sort(keys(repo))) == jsonencode(["crates_io", "private_vulnerability_reporting", "rulesets", "settings"])
+      jsonencode(sort(keys(repo))) == jsonencode(["crates_io", "files", "private_vulnerability_reporting", "rulesets", "settings"])
+      && jsonencode(repo.files) == jsonencode(output.settings_check.repositories["piaf"].files)
       && length(setsubtract(keys(repo.settings), keys(output.settings_check.repositories["piaf"].settings))) == 0
       && alltrue([for r in values(repo.rulesets) : jsonencode(sort(keys(r))) == jsonencode(["bypass_actors", "extra_approval_for_unattributed"])])
       && contains(["null", jsonencode(["repository", "trustpub_only"])], jsonencode(try(sort(keys(repo.crates_io)), null)))

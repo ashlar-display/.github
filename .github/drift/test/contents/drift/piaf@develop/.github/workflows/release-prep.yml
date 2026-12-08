@@ -1,0 +1,9 @@
+name: Release Prep
+
+on:
+  workflow_dispatch:
+
+jobs:
+  prepare:
+    uses: ashlar-display/.github/.github/workflows/release-prep.yml@v1
+

@@ -27,6 +27,18 @@
       "crates_io": {
         "trustpub_only": true,
         "repository": "ashlar-display/piaf"
+      },
+      "files": {
+        ".github/dependabot.yml": {
+          "ref": null,
+          "pattern": null,
+          "requires": null
+        },
+        ".github/workflows/release-prep.yml": {
+          "ref": "develop",
+          "pattern": "uses: ashlar-display/\\.github/\\.github/workflows/release-prep\\.yml@[0-9a-f]{40}",
+          "requires": "call ashlar-display/.github's release-prep.yml, pinned by commit"
+        }
       }
     },
     "cartouche": {
@@ -44,6 +56,18 @@
       "crates_io": {
         "trustpub_only": true,
         "repository": "ashlar-display/cartouche"
+      },
+      "files": {
+        ".github/dependabot.yml": {
+          "ref": null,
+          "pattern": null,
+          "requires": null
+        },
+        ".github/workflows/release-prep.yml": {
+          "ref": "develop",
+          "pattern": "uses: ashlar-display/\\.github/\\.github/workflows/release-prep\\.yml@[0-9a-f]{40}",
+          "requires": "call ashlar-display/.github's release-prep.yml, pinned by commit"
+        }
       }
     }
   }
