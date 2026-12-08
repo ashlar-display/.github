@@ -67,7 +67,9 @@ credential_process = aws configure export-credentials --profile ashlar-admin-rol
 region = <Region>
 ```
 
-`AWS_PROFILE=ashlar` for everyday runs, `AWS_PROFILE=ashlar-admin` for this directory.
+`AWS_PROFILE=ashlar` for everyday runs, `AWS_PROFILE=ashlar-admin` for this directory:
+`./apply.sh` sets it and runs `tofu apply`, which shows the plan and asks before changing
+anything.
 
 OpenTofu reads the `aws login` profile itself, but its AWS SDK cannot assume a role from
 one (`failed to load assume role ... of profile ashlar`), so `ashlar-admin` has the AWS

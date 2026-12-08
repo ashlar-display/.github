@@ -19,19 +19,23 @@ expect() { # name, expected exit status, actual exit status, expected-output fil
 out=$(jq -r -f "$drift/changes.jq" "$here/plan.json")
 expect "changes.jq: drops the App's blind spots and no-ops" 0 0 "$here/changes.expected" "$out"
 
-export PATH="$here/bin:$PATH"
+export PATH="$here/bin:$PATH" CRATES_IO_DELAY=0 CURL_STUB_DIR="$here/crates.io/clean"
 
 status=0
 out=$(GH_STUB_RESPONSE="$here/clean.response.json" GH_STUB_PVR="$here/pvr.clean.json" "$drift/settings.sh" <"$here/expected.json") || status=$?
 expect "settings.sh: no differences" 0 "$status" /dev/null "$out"
 
 status=0
-out=$(GH_STUB_RESPONSE="$here/drift.response.json" GH_STUB_PVR="$here/pvr.drift.json" "$drift/settings.sh" <"$here/expected.json") || status=$?
+out=$(GH_STUB_RESPONSE="$here/drift.response.json" GH_STUB_PVR="$here/pvr.drift.json" CURL_STUB_DIR="$here/crates.io/drift" "$drift/settings.sh" <"$here/expected.json") || status=$?
 expect "settings.sh: differences, a missing repository and an undeclared ruleset" 1 "$status" "$here/drift.expected" "$out"
 
 status=0
 out=$(GH_STUB_RESPONSE="$here/clean.response.json" GH_STUB_PVR="$here/pvr.drift.json" "$drift/settings.sh" <"$here/expected.json") || status=$?
 expect "settings.sh: a setting it cannot read, next to a difference" 2 "$status" "$here/unreadable.expected" "$out"
+
+status=0
+out=$(GH_STUB_RESPONSE="$here/clean.response.json" GH_STUB_PVR="$here/pvr.clean.json" CURL_STUB_STATUS=503 "$drift/settings.sh" <"$here/expected.json") || status=$?
+expect "settings.sh: crates.io unavailable" 2 "$status" "$here/crates-unavailable.expected" "$out"
 
 status=0
 out=$(GH_STUB_RESPONSE="" "$drift/settings.sh" <"$here/expected.json") || status=$?

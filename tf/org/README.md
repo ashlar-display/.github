@@ -24,9 +24,12 @@ passed as `TF_VAR_github_token`:
 
 ```sh
 tofu init -backend-config=../bootstrap/backend.hcl
-TF_VAR_github_token=$(gh auth token) tofu plan
-TF_VAR_github_token=$(gh auth token) tofu apply
+./apply.sh
 ```
+
+`apply.sh` sets `AWS_PROFILE=ashlar` and the token from `gh auth token`, then runs
+`tofu apply`, which shows the plan and asks before changing anything; its arguments go to
+`tofu apply`. For a plan alone: `TF_VAR_github_token=$(gh auth token) tofu plan`.
 
 ## The settings check
 
@@ -36,7 +39,9 @@ those attributes out of its plan. `settings.tf` outputs what they should be, and
 `../../.github/drift/settings.sh` compares that with GitHub in one GraphQL query: the
 merge settings, how many bypass actors each ruleset has, whether a repository has a
 ruleset this configuration does not declare (no plan can see one), and the settings set
-by hand below (private vulnerability reporting through REST, one call per repository). With an admin token
+by hand below (private vulnerability reporting through REST, one call per repository;
+crates.io through its public API, two requests per crate, a second apart as crates.io
+asks, so a full run takes about a minute). With an admin token
 the plan sees the merge settings and bypass actors too; the bypass actors themselves (who,
 not how many) are visible only to the plan with an admin token.
 
@@ -99,6 +104,13 @@ and compare with the attributes the modules set.
 Set by hand, and checked by the settings check (`settings.tf`, `settings.sh`):
 
 - **Private vulnerability reporting**: no resource; on in every repository.
+- **crates.io trusted publishing**: "trusted publishing only" on every crate, and its
+  latest version published through trusted publishing from its own repository. The
+  publisher configuration itself needs a crates.io token to read; with "trusted
+  publishing only" on, a release cannot be published without one. A crate's first
+  version is published with a token (`crate-standards.md`), so a first and only version
+  without trusted publishing passes; a crate not on crates.io yet is reported until its
+  first release.
 - **Rulesets' "require extra approval for unattributed changes"**: not in the provider's
   schema. Updating "Branch protection" in every crate with provider 6.13.0 kept it
   (2026-12-02), but nothing guarantees that; on wherever a ruleset has a pull request

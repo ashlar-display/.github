@@ -2,10 +2,11 @@
 # Compares what the GitHub provider cannot check with a read-only App with tf/org's
 # `settings_check` output: merge settings, each ruleset's number of bypass actors, rulesets
 # created outside tf/org, and the settings set by hand (the pull request rule's extra
-# approval for unattributed changes, private vulnerability reporting). One GraphQL query,
-# plus one REST call per repository for private vulnerability reporting, which GraphQL
-# does not have. Reads the expected values on stdin; prints one line per difference, and
-# one line starting "Settings check:" for anything it could not read.
+# approval for unattributed changes, private vulnerability reporting, each crate's trusted
+# publishing on crates.io). One GraphQL query, plus one REST call per repository for
+# private vulnerability reporting, which GraphQL does not have, and two crates.io requests
+# per crate. Reads the expected values on stdin; prints one line per difference, and one
+# line starting "Settings check:" for anything it could not read.
 #
 #   tofu -chdir=tf/org output -json settings_check | .github/drift/settings.sh
 #   jq '.planned_values.outputs.settings_check.value' plan.json | .github/drift/settings.sh
@@ -33,7 +34,8 @@ query=$(jq -r '
     + " }"' <<<"$expected")
 
 err=$(mktemp)
-trap 'rm -f -- "$err"' EXIT
+body=$(mktemp)
+trap 'rm -f -- "$err" "$body"' EXIT
 # gh fails on any GraphQL error, but a repository that does not exist is one error next to
 # the others' data: that is a difference (reported below), not a failed check.
 response=$(gh api graphql -f query="$query" 2>"$err") || true
@@ -86,6 +88,52 @@ while IFS=$'\t' read -r name want; do
   fi
 done < <(jq -r '.[] | select(.got != null and .want.private_vulnerability_reporting != null)
   | [.name, (.want.private_vulnerability_reporting | tostring)] | @tsv' <<<"$paired")
+
+# Trusted publishing on crates.io. Its publisher configuration needs a crates.io token, so
+# this reads what is public: "trusted publishing only" on the crate, and which repository
+# published the latest version. A crate's first version is published with a token (see
+# crate-standards.md), so a first and only version without trusted publishing is expected.
+# crates.io asks clients to name themselves and to send at most one request a second.
+user_agent="ashlar-display settings check (https://github.com/ashlar-display/.github)"
+delay=${CRATES_IO_DELAY:-1}
+crates_io() { # path: the body goes to $body; fails unless HTTP 200, the reason in $status
+  sleep "$delay"
+  if ! status=$(curl -sS -A "$user_agent" -o "$body" -w '%{http_code}' "https://crates.io/api/v1/$1" 2>"$err"); then
+    status="curl: $(tr '\n' ' ' <"$err")"
+    return 1
+  fi
+  [ "$status" = 200 ]
+}
+while IFS=$'\t' read -r name trustpub_only repository; do
+  if ! crates_io "crates/$name"; then
+    if [ "$status" = 404 ]; then
+      problems+="${problems:+$'\n'}$name: not on crates.io yet (trusted publishing not checked)"
+    else
+      unchecked+="${unchecked:+$'\n'}Settings check: could not read $name on crates.io: $status"
+    fi
+    continue
+  fi
+  crate=$(cat "$body")
+  got=$(jq -r '.crate.trustpub_only' <<<"$crate")
+  if [ "$got" != "$trustpub_only" ]; then
+    problems+="${problems:+$'\n'}$name: trusted publishing only is $got on crates.io, expected $trustpub_only"
+  fi
+  version=$(jq -r '.crate.max_version' <<<"$crate")
+  versions=$(jq -r '.crate.versions | length' <<<"$crate")
+  if ! crates_io "crates/$name/$version"; then
+    unchecked+="${unchecked:+$'\n'}Settings check: could not read $name $version on crates.io: $status"
+    continue
+  fi
+  got=$(jq -r '.version.trustpub_data.repository // empty' "$body")
+  if [ -z "$got" ]; then
+    if [ "$versions" -gt 1 ]; then
+      problems+="${problems:+$'\n'}$name: $version was not published through trusted publishing"
+    fi
+  elif [ "$got" != "$repository" ]; then
+    problems+="${problems:+$'\n'}$name: $version was published from $got, expected $repository"
+  fi
+done < <(jq -r '.[] | select(.want.crates_io != null)
+  | [.name, (.want.crates_io.trustpub_only | tostring), .want.crates_io.repository] | @tsv' <<<"$paired")
 
 if [ -n "$problems" ]; then
   echo "$problems"

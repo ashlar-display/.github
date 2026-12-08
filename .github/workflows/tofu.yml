@@ -55,7 +55,7 @@ jobs:
 
       # shellcheck and jq come with the runner image.
       - name: Shellcheck
-        run: shellcheck .github/drift/settings.sh .github/drift/test/run.sh .github/drift/test/bin/gh
+        run: shellcheck .github/drift/settings.sh .github/drift/test/run.sh .github/drift/test/bin/*
 
       # changes.jq and settings.sh against fixtures, gh stubbed: no network, no token.
       - name: Test

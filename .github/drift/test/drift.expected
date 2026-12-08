@@ -5,3 +5,6 @@ piaf: "Branch protection" extra approval for unattributed changes is false, expe
 piaf: ruleset "Develop CI" not found
 piaf: ruleset "Hand-made" is not in tf/org
 piaf: private vulnerability reporting is false, expected true
+cartouche: not on crates.io yet (trusted publishing not checked)
+piaf: trusted publishing only is false on crates.io, expected true
+piaf: 0.9.1 was published from someone/piaf-fork, expected ashlar-display/piaf
