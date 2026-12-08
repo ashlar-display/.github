@@ -1,0 +1,4 @@
+hdmi-hal: 0.2.0 was not published through trusted publishing
+hdmi-hal-async: every version is yanked on crates.io
+hdmi-hal: not listed in .github/profile/README.md
+Settings check: the organization has more than 100 repositories; only the first 100 were compared

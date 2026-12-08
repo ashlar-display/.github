@@ -1,5 +1,14 @@
 cartouche: repository not found
 piaf: squashMergeAllowed is true, expected false
 piaf: "Branch protection" has 1 bypass actors, expected 0
+piaf: "Branch protection" extra approval for unattributed changes is false, expected true
 piaf: ruleset "Develop CI" not found
 piaf: ruleset "Hand-made" is not in tf/org
+scratch: in the organization but not in tf/org (add it to the repository map, or to unmanaged_repositories with a reason)
+old-experiment: listed in unmanaged_repositories but not in the organization
+piaf: private vulnerability reporting is false, expected true
+cartouche: not on crates.io yet (trusted publishing not checked)
+piaf: trusted publishing only is false on crates.io, expected true
+piaf: 0.8.2 was published from someone/piaf-fork, expected ashlar-display/piaf
+cartouche: not listed in .github/profile/README.md
+Settings check: could not read ashlar-display.github.io/src/crates.md: gh: Not Found (HTTP 404) 

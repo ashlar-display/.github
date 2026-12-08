@@ -3,10 +3,14 @@
 # branch protection with signed commits. No required checks, so a broken workflow here
 # cannot keep the fix from merging.
 
+# Lower bounds only: the root module (versions.tf) pins the exact versions.
 terraform {
+  required_version = ">= 1.13.0"
+
   required_providers {
     github = {
-      source = "integrations/github"
+      source  = "integrations/github"
+      version = "~> 6.13"
     }
   }
 }

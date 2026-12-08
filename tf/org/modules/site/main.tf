@@ -1,10 +1,14 @@
 # The website's repository: the shared settings (../repository), main as its only branch,
 # and GitHub Pages built by a workflow on a custom domain.
 
+# Lower bounds only: the root module (versions.tf) pins the exact versions.
 terraform {
+  required_version = ">= 1.13.0"
+
   required_providers {
     github = {
-      source = "integrations/github"
+      source  = "integrations/github"
+      version = "~> 6.13"
     }
   }
 }

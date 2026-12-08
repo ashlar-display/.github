@@ -1,10 +1,14 @@
 # The settings every repository in the organization shares. The profiles (crate, site,
 # org-meta) build on it with their branches, rulesets and environments.
 
+# Lower bounds only: the root module (versions.tf) pins the exact versions.
 terraform {
+  required_version = ">= 1.13.0"
+
   required_providers {
     github = {
-      source = "integrations/github"
+      source  = "integrations/github"
+      version = "~> 6.13"
     }
   }
 }

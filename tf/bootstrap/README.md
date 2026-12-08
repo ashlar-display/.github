@@ -49,26 +49,18 @@ that plan must show no resource to be replaced or destroyed.
 ## Signing in
 
 The IAM user's console password and MFA device are set by hand in the IAM console (kept
-out of the state). Then, in `~/.aws/config`, a profile for the user and one that assumes
-the role:
+out of the state). Then, in `~/.aws/config`, a profile for the user:
 
 ```ini
 [profile ashlar]
 region = <Region>
 # login_session written by: aws login --profile ashlar
-
-[profile ashlar-admin-role]
-role_arn = arn:aws:iam::<account ID>:role/admin
-source_profile = ashlar
-region = <Region>
-
-[profile ashlar-admin]
-credential_process = aws configure export-credentials --profile ashlar-admin-role --format process
-region = <Region>
 ```
 
-`AWS_PROFILE=ashlar` for everyday runs, `AWS_PROFILE=ashlar-admin` for this directory.
-
-OpenTofu reads the `aws login` profile itself, but its AWS SDK cannot assume a role from
-one (`failed to load assume role ... of profile ashlar`), so `ashlar-admin` has the AWS
-CLI do the role hop and hand OpenTofu the credentials.
+`AWS_PROFILE=ashlar` for everyday runs. This directory goes through the `admin` role,
+whose trust requires MFA: `./apply.sh` asks for a code from the user's MFA device, assumes
+the role with it for an hour (`aws sts assume-role --serial-number --token-code`) and runs
+`tofu apply` with those credentials, which shows the plan and asks before changing
+anything. In the console, "Switch role" to `admin` works the same way, the sign-in having
+asked for MFA. A profile that assumes the role from the `aws login` session
+(`role_arn` + `source_profile`) is refused: its refreshed credentials do not carry MFA.

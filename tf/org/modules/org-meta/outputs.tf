@@ -4,8 +4,12 @@ output "merge_settings" {
 }
 
 output "rulesets" {
-  description = "Each ruleset's name and number of bypass actors, for the settings check."
+  # Set by hand and only checked: the provider's schema has no unattributed-changes flag.
+  description = "Each ruleset's expected bypass actor count and, where it has a pull request rule, its extra approval for unattributed changes, for the settings check."
   value = {
-    for r in [github_repository_ruleset.branch_protection] : r.name => length(r.bypass_actors)
+    for r in [github_repository_ruleset.branch_protection] : r.name => {
+      bypass_actors                   = length(r.bypass_actors)
+      extra_approval_for_unattributed = length(r.rules[0].pull_request) > 0 ? true : null
+    }
   }
 }

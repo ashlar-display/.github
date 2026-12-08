@@ -1,6 +1,57 @@
-{ "data": {
-  "r0": null,
-  "r1": { "mergeCommitAllowed": true, "squashMergeAllowed": true,
-          "rulesets": { "nodes": [ { "name": "Branch protection", "bypassActors": { "totalCount": 1 } },
-                                   { "name": "Hand-made", "bypassActors": { "totalCount": 0 } } ] } } },
-  "errors": [ { "type": "NOT_FOUND", "message": "Could not resolve to a Repository with the name 'ashlar-display/cartouche'." } ] }
+{
+  "data": {
+    "r0": null,
+    "r1": {
+      "mergeCommitAllowed": true,
+      "squashMergeAllowed": true,
+      "rulesets": {
+        "nodes": [
+          {
+            "name": "Branch protection",
+            "bypassActors": {
+              "totalCount": 1
+            },
+            "rules": {
+              "nodes": [
+                {
+                  "type": "PULL_REQUEST",
+                  "parameters": {
+                    "requireExtraApprovalForUnattributedChanges": false
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "Hand-made",
+            "bypassActors": {
+              "totalCount": 0
+            },
+            "rules": {
+              "nodes": []
+            }
+          }
+        ]
+      }
+    },
+    "org": {
+      "repositories": {
+        "totalCount": 2,
+        "nodes": [
+          {
+            "name": "piaf"
+          },
+          {
+            "name": "scratch"
+          }
+        ]
+      }
+    }
+  },
+  "errors": [
+    {
+      "type": "NOT_FOUND",
+      "message": "Could not resolve to a Repository with the name 'ashlar-display/cartouche'."
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "data": {
+    "r0": {
+      "rulesets": {
+        "nodes": []
+      }
+    },
+    "r1": {
+      "rulesets": {
+        "nodes": []
+      }
+    },
+    "org": {
+      "repositories": {
+        "totalCount": 150,
+        "nodes": [
+          {
+            "name": "hdmi-hal"
+          },
+          {
+            "name": "hdmi-hal-async"
+          }
+        ]
+      }
+    }
+  }
+}

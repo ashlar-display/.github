@@ -6,19 +6,21 @@ on:
       - "tf/**"
       - ".github/drift/**"
       - ".github/workflows/**"
+      - ".github/dependabot.yml"
   push:
     branches: [develop, main]
     paths:
       - "tf/**"
       - ".github/drift/**"
       - ".github/workflows/**"
+      - ".github/dependabot.yml"
 
 permissions:
   contents: read
 
 jobs:
   check:
-    name: Format and validate
+    name: Format, validate, test and lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -45,6 +47,19 @@ jobs:
             echo "::endgroup::"
           done
 
+      # tf/org/tests: the repository map's checks, and settings_check's shape (with
+      # settings.sh's fixture) on a plan against a mocked provider. Initialized above.
+      - name: Test
+        run: tofu -chdir=tf/org test
+
+      # Both configurations and their modules, with tf/.tflint.hcl; any warning fails.
+      # Pinned by version; the Go checksum database verifies the module.
+      - name: tflint
+        run: |
+          set -euo pipefail
+          go install github.com/terraform-linters/tflint@v0.66.0
+          "$(go env GOPATH)/bin/tflint" --chdir=tf --recursive --config="$PWD/tf/.tflint.hcl"
+
   drift:
     name: Drift scripts
     runs-on: ubuntu-latest
@@ -55,7 +70,7 @@ jobs:
 
       # shellcheck and jq come with the runner image.
       - name: Shellcheck
-        run: shellcheck .github/drift/settings.sh .github/drift/test/run.sh .github/drift/test/bin/gh
+        run: shellcheck .github/drift/settings.sh .github/drift/test/run.sh .github/drift/test/bin/*
 
       # changes.jq and settings.sh against fixtures, gh stubbed: no network, no token.
       - name: Test
@@ -76,3 +91,13 @@ jobs:
           set -euo pipefail
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           "$(go env GOPATH)/bin/actionlint"
+
+      # Security audit of the workflows, online audits included (impostor commits behind
+      # pinned SHAs, actions with known vulnerabilities). Findings fail the job instead of
+      # going to code scanning, which would need `security-events: write`.
+      - name: zizmor
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: 1.33.1
+          advanced-security: false
+          annotations: true
