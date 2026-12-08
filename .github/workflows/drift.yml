@@ -107,13 +107,12 @@ jobs:
             echo "Found by the daily drift check ([run]($RUN_URL))."
             if [ -n "$changes" ]; then
               printf '\n### Planned changes\n\nApplying tf/org would change:\n\n%s\n' "$changes"
+              printf '\nApply tf/org to undo these, or change tf/org to match.\n'
             fi
             if [ -n "$settings" ]; then
               # shellcheck disable=SC2016 # the backticks are a Markdown code fence
               printf '\n### Settings\n\nGitHub differs from tf/org:\n\n```\n%s\n```\n' "$settings"
-            fi
-            if [ -n "$changes" ] || [ -n "$settings" ]; then
-              printf '\nEither apply tf/org to undo the change, or change tf/org to match it.\n'
+              printf '\nMerge settings, bypass actors and missing rulesets are restored by applying tf/org. The rest is not set by tf/org: fix it by hand (on GitHub, on crates.io or in the listing), or change tf/org to expect what is there.\n'
             fi
             if [ -n "$unchecked" ]; then
               # shellcheck disable=SC2016 # the backticks are a Markdown code fence
