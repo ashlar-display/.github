@@ -138,8 +138,9 @@ deployment policy IDs an import needs).
 ## CI
 
 - `.github/workflows/tofu.yml`: on pull requests and pushes that touch `tf/`,
-  `.github/drift/` or the workflows, checks the formatting and validates both
-  configurations (no backend, no credentials), runs shellcheck on the drift scripts and
+  `.github/drift/` or the workflows, checks the formatting, validates both
+  configurations (no backend, no credentials) and lints them with tflint
+  (`../.tflint.hcl`), runs shellcheck on the drift scripts and
   their tests (`.github/drift/test/run.sh`: `changes.jq` and `settings.sh` against
   fixtures, `gh` stubbed), and actionlint and zizmor on the workflows.
 - `.github/workflows/drift.yml`: daily and on demand, plans this directory read-only, in
@@ -156,6 +157,7 @@ deployment policy IDs an import needs).
 - Versions: Dependabot updates the provider pins and lock files in `tf/bootstrap` and
   `tf/org` weekly (`opentofu` ecosystem). The workflows install the latest OpenTofu
   release that `required_version` allows (`~1.13.0`); a new minor version is raised by
-  hand in `tf/*/versions.tf` and the two workflows. actionlint and zizmor are pinned by
-  version in `tofu.yml` and raised by hand; Dependabot updates zizmor's action, not the
+  hand in `tf/*/versions.tf` and the two workflows. The modules state lower bounds only
+  (OpenTofu `>= 1.13.0`, the provider `~> 6.13`). tflint, actionlint and zizmor are
+  pinned by version in `tofu.yml` and raised by hand; Dependabot updates zizmor's action, not the
   zizmor it runs.

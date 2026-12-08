@@ -3,10 +3,14 @@
 # (../repository): develop as the default branch, the rulesets and the release
 # environment.
 
+# Lower bounds only: the root module (versions.tf) pins the exact versions.
 terraform {
+  required_version = ">= 1.13.0"
+
   required_providers {
     github = {
-      source = "integrations/github"
+      source  = "integrations/github"
+      version = "~> 6.13"
     }
   }
 }
