@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Stands in for the settings check's crates.io requests (curl -sS -A <agent> -o <file>
+# -w '%{http_code}' <url>): writes $CURL_STUB_DIR/<path>.json, or <path>.txt for a body
+# that is not JSON, to <file> and prints 200, or prints 404 when there is neither; with
+# $CURL_STUB_STATUS set, prints that instead.
+set -euo pipefail
+out=/dev/null
+while [ $# -gt 1 ]; do
+  if [ "$1" = -o ]; then out=$2; shift; fi
+  shift
+done
+path=${1#https://crates.io/api/v1/}
+if [ -n "${CURL_STUB_STATUS:-}" ]; then
+  echo '{"errors":[]}' >"$out"
+  printf '%s' "$CURL_STUB_STATUS"
+elif [ -f "$CURL_STUB_DIR/$path.json" ]; then
+  cat "$CURL_STUB_DIR/$path.json" >"$out"
+  printf 200
+elif [ -f "$CURL_STUB_DIR/$path.txt" ]; then
+  cat "$CURL_STUB_DIR/$path.txt" >"$out"
+  printf 200
+else
+  echo '{"errors":[{"detail":"Not Found"}]}' >"$out"
+  printf 404
+fi

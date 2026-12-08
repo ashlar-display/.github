@@ -1,0 +1,39 @@
+version: 2
+updates:
+  # Keeps the commit-SHA pins in .github/workflows current. Its weekly pull requests also
+  # keep this repository active, so GitHub does not disable the drift job's schedule
+  # (60 days without activity, for public repositories).
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+    # A release is proposed once it is a week old, time for a compromised one to be
+    # found and pulled; security updates are not held back.
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: ci
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  # The providers pinned in tf/*/versions.tf, with their lock files. The OpenTofu version
+  # itself is not Dependabot's: CI installs the latest patch release of the version that
+  # required_version allows, and a new minor version is raised by hand in both.
+  - package-ecosystem: opentofu
+    directories:
+      - /tf/bootstrap
+      - /tf/org
+    target-branch: develop
+    schedule:
+      interval: weekly
+    # A release is proposed once it is a week old, time for a compromised one to be
+    # found and pulled; security updates are not held back.
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: deps
+    groups:
+      opentofu:
+        patterns: ["*"]

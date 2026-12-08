@@ -1,0 +1,50 @@
+{
+  "owner": "ashlar-display",
+  "unmanaged": {
+    "old-experiment": "archived, kept for history"
+  },
+  "listings": {
+    ".github": "profile/README.md",
+    "ashlar-display.github.io": "src/crates.md"
+  },
+  "repositories": {
+    "piaf": {
+      "settings": {
+        "mergeCommitAllowed": true,
+        "squashMergeAllowed": false
+      },
+      "rulesets": {
+        "Branch protection": {
+          "bypass_actors": 0,
+          "extra_approval_for_unattributed": true
+        },
+        "Develop CI": {
+          "bypass_actors": 2,
+          "extra_approval_for_unattributed": null
+        }
+      },
+      "private_vulnerability_reporting": true,
+      "crates_io": {
+        "trustpub_only": true,
+        "repository": "ashlar-display/piaf"
+      }
+    },
+    "cartouche": {
+      "settings": {
+        "mergeCommitAllowed": true,
+        "squashMergeAllowed": false
+      },
+      "rulesets": {
+        "Branch protection": {
+          "bypass_actors": 0,
+          "extra_approval_for_unattributed": true
+        }
+      },
+      "private_vulnerability_reporting": true,
+      "crates_io": {
+        "trustpub_only": true,
+        "repository": "ashlar-display/cartouche"
+      }
+    }
+  }
+}

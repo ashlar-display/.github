@@ -1,0 +1,2 @@
+piaf: private vulnerability reporting is false, expected true
+Settings check: could not read cartouche's private vulnerability reporting: gh: Resource not accessible by integration (HTTP 403) 

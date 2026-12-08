@@ -1,0 +1,3 @@
+cartouche: mergeCommitAllowed is null, expected true
+cartouche: squashMergeAllowed is null, expected false
+Settings check: settings.sh stopped at line N (exit 5); the rest was not checked.

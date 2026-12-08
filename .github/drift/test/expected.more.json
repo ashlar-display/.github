@@ -1,0 +1,14 @@
+{
+  "owner": "ashlar-display",
+  "listings": { ".github": "profile/README.md" },
+  "repositories": {
+    "hdmi-hal": {
+      "settings": {}, "rulesets": {}, "private_vulnerability_reporting": null,
+      "crates_io": { "trustpub_only": true, "repository": "ashlar-display/hdmi-hal" }
+    },
+    "hdmi-hal-async": {
+      "settings": {}, "rulesets": {}, "private_vulnerability_reporting": null,
+      "crates_io": { "trustpub_only": true, "repository": "ashlar-display/hdmi-hal-async" }
+    }
+  }
+}
