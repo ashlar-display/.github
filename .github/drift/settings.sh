@@ -3,9 +3,10 @@
 # `settings_check` output: merge settings, each ruleset's number of bypass actors, rulesets
 # created outside tf/org, and the settings set by hand (the pull request rule's extra
 # approval for unattributed changes, private vulnerability reporting, each crate's trusted
-# publishing on crates.io). One GraphQL query, plus one REST call per repository for
-# private vulnerability reporting, which GraphQL does not have, and two crates.io requests
-# per crate. Reads the expected values on stdin; prints one line per difference, and one
+# publishing on crates.io, each crate's listing on the website and in the organization
+# profile). One GraphQL query, plus one REST call per repository for private
+# vulnerability reporting, which GraphQL does not have, two crates.io requests per crate,
+# and one request per listing page. Reads the expected values on stdin; prints one line per difference, and one
 # line starting "Settings check:" for anything it could not read.
 #
 #   tofu -chdir=tf/org output -json settings_check | .github/drift/settings.sh
@@ -134,6 +135,19 @@ while IFS=$'\t' read -r name trustpub_only repository; do
   fi
 done < <(jq -r '.[] | select(.want.crates_io != null)
   | [.name, (.want.crates_io.trustpub_only | tostring), .want.crates_io.repository] | @tsv' <<<"$paired")
+
+# Every crate is listed, as a link to its repository, on each page in `listings`.
+while IFS=$'\t' read -r repository path; do
+  if ! gh api -H "Accept: application/vnd.github.raw" "repos/$owner/$repository/contents/$path" >"$body" 2>"$err"; then
+    unchecked+="${unchecked:+$'\n'}Settings check: could not read $repository/$path: $(tr '\n' ' ' <"$err")"
+    continue
+  fi
+  while read -r name; do
+    if ! grep -qF "](https://github.com/$owner/$name)" "$body"; then
+      problems+="${problems:+$'\n'}$name: not listed in $repository/$path"
+    fi
+  done < <(jq -r '.[] | select(.want.crates_io != null) | .name' <<<"$paired")
+done < <(jq -r '.listings // {} | to_entries[] | [.key, .value] | @tsv' <<<"$expected")
 
 if [ -n "$problems" ]; then
   echo "$problems"

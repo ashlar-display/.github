@@ -111,6 +111,10 @@ Set by hand, and checked by the settings check (`settings.tf`, `settings.sh`):
   version is published with a token (`crate-standards.md`), so a first and only version
   without trusted publishing passes; a crate not on crates.io yet is reported until its
   first release.
+- **Listings**: every crate linked (`](https://github.com/ashlar-display/<name>)`) on the
+  pages in `settings_check`'s `listings`: the organization profile
+  (`.github/profile/README.md`) and the website's crate page
+  (`ashlar-display.github.io/src/crates.md`), each from its default branch.
 - **Rulesets' "require extra approval for unattributed changes"**: not in the provider's
   schema. Updating "Branch protection" in every crate with provider 6.13.0 kept it
   (2026-12-02), but nothing guarantees that; on wherever a ruleset has a pull request

@@ -1,5 +1,9 @@
 {
   "owner": "ashlar-display",
+  "listings": {
+    ".github": "profile/README.md",
+    "ashlar-display.github.io": "src/crates.md"
+  },
   "repositories": {
     "piaf": {
       "settings": {

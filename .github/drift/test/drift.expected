@@ -8,3 +8,5 @@ piaf: private vulnerability reporting is false, expected true
 cartouche: not on crates.io yet (trusted publishing not checked)
 piaf: trusted publishing only is false on crates.io, expected true
 piaf: 0.9.1 was published from someone/piaf-fork, expected ashlar-display/piaf
+cartouche: not listed in .github/profile/README.md
+Settings check: could not read ashlar-display.github.io/src/crates.md: gh: Not Found (HTTP 404) 
