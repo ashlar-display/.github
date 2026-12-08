@@ -69,12 +69,14 @@ jobs:
           echo "::error::Run this workflow from develop (started from ${GITHUB_REF})."
           exit 1
 
-      # Keeps its credentials (crate-standards: only jobs that push do): the release
-      # branch is pushed with git below.
+      # No credentials kept in .git/config: the steps below build the crate, so build
+      # scripts and proc macros of its dependencies run here. The push gets the token
+      # for itself alone. (The repositories are public: reading needs no token.)
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: develop
-          fetch-depth: 0 # zizmor: ignore[artipacked]
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Install stable toolchain
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
@@ -603,12 +605,20 @@ jobs:
         env:
           NEW: ${{ steps.version.outputs.new }}
           NESTED_LOCKS: ${{ steps.nested.outputs.locks }}
+          TOKEN: ${{ github.token }}
         run: |
           git checkout -b "release/v${NEW}"
           # shellcheck disable=SC2086 # NESTED_LOCKS is a whitespace-separated list
           git add Cargo.toml Cargo.lock $NESTED_LOCKS CHANGELOG.md
           git commit -m "Release v${NEW}"
-          git push origin "release/v${NEW}"
+          # The token for this push alone, as actions/checkout would set it, but through
+          # git's environment: not in .git/config, not on a command line.
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::${AUTH}"
+          GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${AUTH}" \
+            git push origin "release/v${NEW}"
 
       - name: Open pull request
         env:
