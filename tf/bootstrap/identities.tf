@@ -55,9 +55,15 @@ data "aws_iam_policy_document" "admin_trust" {
       identifiers = [aws_iam_user.maintainer.arn]
     }
 
-    # No aws:MultiFactorAuthPresent condition: `aws login` asks for MFA, but its refreshed
-    # credentials do not carry the flag, and the condition locked the role out within hours
-    # (2026-12-04).
+    # Only from a session that proved MFA when assuming: apply.sh passes a code to
+    # AssumeRole, and a console sign-in asks for one. `aws login` sessions themselves do
+    # not carry the flag once their credentials are refreshed, so a profile that assumes
+    # the role from one is refused (that locked the role out on 2026-12-04).
+    condition {
+      test     = "Bool"
+      variable = "aws:MultiFactorAuthPresent"
+      values   = ["true"]
+    }
   }
 }
 
@@ -77,6 +83,12 @@ data "aws_iam_policy_document" "maintainer_assume_admin" {
   statement {
     actions   = ["sts:AssumeRole"]
     resources = [aws_iam_role.admin.arn]
+  }
+
+  # apply.sh finds the MFA device to assume the admin role with: the user's own only.
+  statement {
+    actions   = ["iam:ListMFADevices"]
+    resources = [aws_iam_user.maintainer.arn]
   }
 }
 
