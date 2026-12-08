@@ -47,7 +47,7 @@ expect "settings.sh: more repositories than one page" 2 "$status" "$here/many.ex
 
 status=0
 out=$(GH_STUB_RESPONSE="$here/clean.response.json" GH_STUB_PVR="$here/pvr.clean.json" CURL_STUB_DIR="$here/crates.io/malformed" "$drift/settings.sh" <"$here/expected.json" 2>/dev/null) || status=$?
-expect "settings.sh: crates.io answers with something else" 2 "$status" "$here/malformed.expected" "$out"
+expect "settings.sh: crates.io answers with something else, or JSON of another shape" 2 "$status" "$here/malformed.expected" "$out"
 
 # Whatever stops the script midway, it says so and keeps what it found: line numbers left out.
 status=0

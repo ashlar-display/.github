@@ -1,1 +1,2 @@
-Settings check: could not read piaf on crates.io: unexpected response (jq: parse error: Invalid numeric literal at line 1, column 8 )
+Settings check: could not read cartouche on crates.io: unexpected response (no valid num_versions)
+Settings check: could not read piaf on crates.io: unexpected response (not JSON)

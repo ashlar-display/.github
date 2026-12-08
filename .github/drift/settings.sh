@@ -167,8 +167,15 @@ while IFS=$'\t' read -r name trustpub_only repository; do
           | map(select(.yanked | not)) | sort_by(.created_at) | last
           | if . == null then "", "" else .num, (.trustpub_data.repository // "") end) ]
       | join("|")
-    ' "$body" 2>"$err"); then
-    unchecked+="${unchecked:+$'\n'}Settings check: could not read $name on crates.io: unexpected response ($(tr '\n' ' ' <"$err"))"
+    ' <"$body" 2>"$err"); then
+    # The field named by error() above, or a body that is not JSON at all; jq's own
+    # wording is left out, it changes between releases.
+    if field=$(sed -nE 's/^jq: error \(at <stdin>:[0-9]+\): ([a-z_]+)$/\1/p' "$err") && [ -n "$field" ]; then
+      reason="no valid $field"
+    else
+      reason="not JSON"
+    fi
+    unchecked+="${unchecked:+$'\n'}Settings check: could not read $name on crates.io: unexpected response ($reason)"
     continue
   fi
   IFS='|' read -r got versions latest published_from <<<"$crate"
