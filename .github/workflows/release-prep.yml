@@ -10,7 +10,6 @@
 #       uses: ashlar-display/.github/.github/workflows/release-prep.yml@<commit> # vX.Y.Z
 #       with:
 #         bump: ${{ inputs.bump }}
-#         nested-lockfiles: fuzz/Cargo.toml   # only where the crate has one
 #         private-dependencies: heapless      # only where one is not in the public API
 #
 # The github context is the caller's: github.repository, github.ref and the token are
@@ -24,14 +23,6 @@ on:
         description: 'Version bump type: auto (let cargo semver-checks decide), patch, minor or major'
         required: true
         type: string
-      nested-lockfiles:
-        description: >-
-          Manifests of nested workspaces with a tracked Cargo.lock that records this crate
-          through a path dependency (fuzz/Cargo.toml, examples/simulate/Cargo.toml),
-          separated by whitespace; only this crate's entry in each lock file is updated
-        required: false
-        type: string
-        default: ''
       private-dependencies:
         description: >-
           Normal dependencies (by the name the crate uses for them) that appear nowhere in
@@ -487,30 +478,27 @@ jobs:
 
       - name: Refresh nested lock files
         id: nested
-        # A nested workspace (a fuzz crate, an example) has its own tracked lock file,
-        # which records this crate's version through the path dependency; CI builds it
-        # with --locked. Update only that entry: a plain `cargo update` would also bump
-        # every other dependency unreviewed.
-        env:
-          NAME: ${{ steps.version.outputs.name }}
-          NESTED_LOCKFILES: ${{ inputs.nested-lockfiles }}
+        # Every tracked Cargo.lock below the root belongs to a nested workspace (a fuzz
+        # crate, an example) that CI builds with --locked, and records this crate's
+        # version through the path dependency. Resolving it again (cargo metadata, not
+        # --locked) changes only what no longer matches, that version: `cargo update`
+        # would bump every other dependency unreviewed, and `cargo update -p <crate>` fails
+        # when the lock file also holds this crate from crates.io (through a sibling).
         run: |
+          # Assigned first, so a failing git stops the step (a process substitution would not).
+          TRACKED=$(git ls-files -- '*/Cargo.lock')
           LOCKS=""
-          for manifest in $NESTED_LOCKFILES; do
-            case "$manifest" in
-              */Cargo.toml ) ;;
-              * )
-                echo "::error::nested-lockfiles takes manifest paths ending in /Cargo.toml, not '${manifest}'."
-                exit 1 ;;
-            esac
-            lock="${manifest%Cargo.toml}Cargo.lock"
-            if [ ! -f "$manifest" ] || [ ! -f "$lock" ]; then
-              echo "::error::${manifest} or its tracked ${lock} does not exist."
+          while IFS= read -r lock; do
+            [ -n "$lock" ] || continue
+            manifest="${lock%Cargo.lock}Cargo.toml"
+            if [ ! -f "$manifest" ]; then
+              echo "::error::${lock} is tracked, but there is no ${manifest} beside it."
               exit 1
             fi
-            cargo update --manifest-path "$manifest" -p "$NAME"
+            echo "Refreshing ${lock}"
+            cargo metadata --format-version 1 --manifest-path "$manifest" >/dev/null
             LOCKS="$LOCKS $lock"
-          done
+          done <<< "$TRACKED"
           echo "locks=${LOCKS# }" >> "$GITHUB_OUTPUT"
 
       - name: Configure git
