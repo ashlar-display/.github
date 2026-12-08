@@ -78,11 +78,16 @@ jobs:
           set -euo pipefail
           changes=$(jq -r -f ../../.github/drift/changes.jq plan.json)
           # Differences, and lines starting "Settings check:" for what it could not read;
-          # a run can have both. Its exit status (1, 2) only says which.
+          # a run can have both. A status other than 0, 1 or 2, or a failure without a
+          # word, is reported too, so a crash cannot pass for a clean run.
+          check_status=0
           check_output=$(jq '.planned_values.outputs.settings_check.value' plan.json \
-            | GH_TOKEN="$APP_TOKEN" ../../.github/drift/settings.sh) || true
+            | GH_TOKEN="$APP_TOKEN" ../../.github/drift/settings.sh) || check_status=$?
           settings=$(grep -v '^Settings check:' <<<"$check_output" || true)
           unchecked=$(grep '^Settings check:' <<<"$check_output" || true)
+          if [ "$check_status" -gt 2 ] || { [ "$check_status" -ne 0 ] && [ -z "$check_output" ]; }; then
+            unchecked+="${unchecked:+$'\n'}Settings check: settings.sh exited $check_status without a full report; see the run log."
+          fi
           # Warnings from the plan (deprecations and the like) are not drift; reported so
           # they are seen, in their own section.
           warnings=$(jq -r 'select(.type == "diagnostic" and .diagnostic.severity == "warning")

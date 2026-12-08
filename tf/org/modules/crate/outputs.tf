@@ -13,7 +13,7 @@ output "rulesets" {
       github_repository_ruleset.release_tags,
       ] : r.name => {
       bypass_actors                   = length(r.bypass_actors)
-      extra_approval_for_unattributed = length(try(r.rules[0].pull_request, [])) > 0 ? true : null
+      extra_approval_for_unattributed = length(r.rules[0].pull_request) > 0 ? true : null
     }
   }
 }

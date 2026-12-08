@@ -40,8 +40,8 @@ those attributes out of its plan. `settings.tf` outputs what they should be, and
 merge settings, how many bypass actors each ruleset has, whether a repository has a
 ruleset this configuration does not declare (no plan can see one), and the settings set
 by hand below (private vulnerability reporting through REST, one call per repository;
-crates.io through its public API, two requests per crate, a second apart as crates.io
-asks, so a full run takes about a minute). With an admin token
+crates.io through its public API, one request per crate, a second apart as crates.io
+asks, so a full run takes about half a minute). With an admin token
 the plan sees the merge settings and bypass actors too; the bypass actors themselves (who,
 not how many) are visible only to the plan with an admin token.
 
@@ -50,7 +50,8 @@ tofu output -json settings_check | ../../.github/drift/settings.sh
 ```
 
 It prints one line per difference, and one starting "Settings check:" for anything it
-could not read, and exits 0 (none), 1 (differences) or 2 (something not checked). It authenticates through `gh`, outside OpenTofu: a data source would keep its
+could not read, and exits 0 (none), 1 (differences) or 2 (something not checked). Should
+it stop midway, it prints what it found so far and the line it stopped at, and exits 2. It authenticates through `gh`, outside OpenTofu: a data source would keep its
 request, the token included, in the state.
 
 ## Renaming, moving and removing repositories
@@ -105,12 +106,12 @@ Set by hand, and checked by the settings check (`settings.tf`, `settings.sh`):
 
 - **Private vulnerability reporting**: no resource; on in every repository.
 - **crates.io trusted publishing**: "trusted publishing only" on every crate, and its
-  latest version published through trusted publishing from its own repository. The
-  publisher configuration itself needs a crates.io token to read; with "trusted
-  publishing only" on, a release cannot be published without one. A crate's first
-  version is published with a token (`crate-standards.md`), so a first and only version
-  without trusted publishing passes; a crate not on crates.io yet is reported until its
-  first release.
+  latest release (newest version not yanked) published through trusted publishing from
+  its own repository. The publisher configuration itself needs a crates.io token to
+  read; with "trusted publishing only" on, a release cannot be published without one.
+  A crate's first version is published with a token (`crate-standards.md`), so a first
+  and only version without trusted publishing passes; a crate not on crates.io yet is
+  reported until its first release.
 - **Listings**: every crate linked (`](https://github.com/ashlar-display/<name>)`) on the
   pages in `settings_check`'s `listings`: the organization profile
   (`.github/profile/README.md`) and the website's crate page

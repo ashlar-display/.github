@@ -5,7 +5,7 @@
 # approval for unattributed changes, private vulnerability reporting, each crate's trusted
 # publishing on crates.io, each crate's listing on the website and in the organization
 # profile). One GraphQL query, plus one REST call per repository for private
-# vulnerability reporting, which GraphQL does not have, two crates.io requests per crate,
+# vulnerability reporting, which GraphQL does not have, one crates.io request per crate,
 # and one request per listing page. Reads the expected values on stdin; prints one line per difference, and one
 # line starting "Settings check:" for anything it could not read.
 #
@@ -16,9 +16,32 @@
 # Exit status: 0 no differences, 1 differences, 2 something could not be checked.
 set -euo pipefail
 
+# Differences and unreadable settings are collected as the phases run and printed at the
+# end. Should the script stop anywhere else (set -e), the trap prints what was collected
+# and says where it stopped, so a crash cannot look like a clean run.
+problems=""
+unchecked=""
+reported=0
+stopped_at=""
+err=$(mktemp)
+body=$(mktemp)
+on_exit() {
+  local status=$?
+  rm -f -- "$err" "$body"
+  if [ "$reported" = 0 ]; then
+    if [ -n "$problems" ]; then echo "$problems"; fi
+    if [ -n "$unchecked" ]; then echo "$unchecked"; fi
+    echo "Settings check: settings.sh stopped at line ${stopped_at:-?} (exit $status); the rest was not checked."
+    exit 2
+  fi
+}
+trap on_exit EXIT
+trap 'stopped_at=$LINENO' ERR
+
 expected=$(cat)
 if ! jq -e '.owner and (.repositories | type == "object" and length > 0)' >/dev/null 2>&1 <<<"$expected"; then
   echo "Settings check: no expected settings on stdin (tf/org's settings_check output)."
+  reported=1
   exit 2
 fi
 owner=$(jq -r .owner <<<"$expected")
@@ -34,14 +57,12 @@ query=$(jq -r '
        | join(" "))
     + " }"' <<<"$expected")
 
-err=$(mktemp)
-body=$(mktemp)
-trap 'rm -f -- "$err" "$body"' EXIT
 # gh fails on any GraphQL error, but a repository that does not exist is one error next to
 # the others' data: that is a difference (reported below), not a failed check.
 response=$(gh api graphql -f query="$query" 2>"$err") || true
 if ! jq -e '.data | type == "object"' >/dev/null 2>&1 <<<"$response"; then
   echo "Settings check: the GraphQL query failed: $(tr '\n' ' ' <"$err")"
+  reported=1
   exit 2
 fi
 
@@ -78,7 +99,6 @@ problems=$(jq -r '
     end' <<<"$paired")
 
 # Private vulnerability reporting: REST only, for the repositories that exist.
-unchecked=""
 while IFS=$'\t' read -r name want; do
   if got=$(gh api "repos/$owner/$name/private-vulnerability-reporting" --jq .enabled 2>"$err"); then
     if [ "$got" != "$want" ]; then
@@ -91,15 +111,17 @@ done < <(jq -r '.[] | select(.got != null and .want.private_vulnerability_report
   | [.name, (.want.private_vulnerability_reporting | tostring)] | @tsv' <<<"$paired")
 
 # Trusted publishing on crates.io. Its publisher configuration needs a crates.io token, so
-# this reads what is public: "trusted publishing only" on the crate, and which repository
-# published the latest version. A crate's first version is published with a token (see
-# crate-standards.md), so a first and only version without trusted publishing is expected.
-# crates.io asks clients to name themselves and to send at most one request a second.
+# this reads what is public, in one request per crate: "trusted publishing only", and
+# which repository published the latest release (the newest version not yanked). A crate's
+# first version is published with a token (see crate-standards.md), so a first and only
+# version without trusted publishing is expected. crates.io asks clients to name
+# themselves and to send at most one request a second.
 user_agent="ashlar-display settings check (https://github.com/ashlar-display/.github)"
 delay=${CRATES_IO_DELAY:-1}
 crates_io() { # path: the body goes to $body; fails unless HTTP 200, the reason in $status
   sleep "$delay"
-  if ! status=$(curl -sS -A "$user_agent" -o "$body" -w '%{http_code}' "https://crates.io/api/v1/$1" 2>"$err"); then
+  if ! status=$(curl -sS --max-time 20 --retry 2 --retry-delay 2 -A "$user_agent" \
+    -o "$body" -w '%{http_code}' "https://crates.io/api/v1/$1" 2>"$err"); then
     status="curl: $(tr '\n' ' ' <"$err")"
     return 1
   fi
@@ -114,24 +136,32 @@ while IFS=$'\t' read -r name trustpub_only repository; do
     fi
     continue
   fi
-  crate=$(cat "$body")
-  got=$(jq -r '.crate.trustpub_only' <<<"$crate")
+  # trustpub_only|number of versions|latest release|its publishing repository, one line
+  # ("|" keeps empty fields, where tab would not); fails on a response without these,
+  # which is then not checked.
+  if ! crate=$(jq -er '
+      [ (.crate.trustpub_only | if type == "boolean" then tostring else error("trustpub_only") end),
+        (.crate.num_versions | if type == "number" then tostring else error("num_versions") end),
+        (.versions | if type == "array" then . else error("versions") end
+          | map(select(.yanked | not)) | sort_by(.created_at) | last
+          | if . == null then "", "" else .num, (.trustpub_data.repository // "") end) ]
+      | join("|")
+    ' "$body" 2>"$err"); then
+    unchecked+="${unchecked:+$'\n'}Settings check: could not read $name on crates.io: unexpected response ($(tr '\n' ' ' <"$err"))"
+    continue
+  fi
+  IFS='|' read -r got versions latest published_from <<<"$crate"
   if [ "$got" != "$trustpub_only" ]; then
     problems+="${problems:+$'\n'}$name: trusted publishing only is $got on crates.io, expected $trustpub_only"
   fi
-  version=$(jq -r '.crate.max_version' <<<"$crate")
-  versions=$(jq -r '.crate.versions | length' <<<"$crate")
-  if ! crates_io "crates/$name/$version"; then
-    unchecked+="${unchecked:+$'\n'}Settings check: could not read $name $version on crates.io: $status"
-    continue
-  fi
-  got=$(jq -r '.version.trustpub_data.repository // empty' "$body")
-  if [ -z "$got" ]; then
+  if [ -z "$latest" ]; then
+    problems+="${problems:+$'\n'}$name: every version is yanked on crates.io"
+  elif [ -z "$published_from" ]; then
     if [ "$versions" -gt 1 ]; then
-      problems+="${problems:+$'\n'}$name: $version was not published through trusted publishing"
+      problems+="${problems:+$'\n'}$name: $latest was not published through trusted publishing"
     fi
-  elif [ "$got" != "$repository" ]; then
-    problems+="${problems:+$'\n'}$name: $version was published from $got, expected $repository"
+  elif [ "$published_from" != "$repository" ]; then
+    problems+="${problems:+$'\n'}$name: $latest was published from $published_from, expected $repository"
   fi
 done < <(jq -r '.[] | select(.want.crates_io != null)
   | [.name, (.want.crates_io.trustpub_only | tostring), .want.crates_io.repository] | @tsv' <<<"$paired")
@@ -149,6 +179,7 @@ while IFS=$'\t' read -r repository path; do
   done < <(jq -r '.[] | select(.want.crates_io != null) | .name' <<<"$paired")
 done < <(jq -r '.listings // {} | to_entries[] | [.key, .value] | @tsv' <<<"$expected")
 
+reported=1
 if [ -n "$problems" ]; then
   echo "$problems"
 fi

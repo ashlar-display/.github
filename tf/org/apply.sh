@@ -6,9 +6,12 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# Keys in the environment would win over the profile, whichever identity they belong to.
+unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
 export AWS_PROFILE=ashlar
-if ! aws sts get-caller-identity >/dev/null 2>&1; then
-  echo "No AWS session for profile $AWS_PROFILE: run aws login --profile $AWS_PROFILE" >&2
+if ! identity=$(aws sts get-caller-identity 2>&1); then
+  echo "Cannot use AWS profile $AWS_PROFILE (expired? aws login --profile $AWS_PROFILE):" >&2
+  echo "$identity" >&2
   exit 1
 fi
 
