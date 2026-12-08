@@ -8,6 +8,10 @@ updates:
     target-branch: develop
     schedule:
       interval: weekly
+    # A release is proposed once it is a week old, time for a compromised one to be
+    # found and pulled; security updates are not held back.
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: ci
     groups:
@@ -24,6 +28,10 @@ updates:
     target-branch: develop
     schedule:
       interval: weekly
+    # A release is proposed once it is a week old, time for a compromised one to be
+    # found and pulled; security updates are not held back.
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: deps
     groups:
