@@ -78,10 +78,12 @@ jobs:
           echo "::error::Run this workflow from develop (started from ${GITHUB_REF})."
           exit 1
 
+      # Keeps its credentials (crate-standards: only jobs that push do): the release
+      # branch is pushed with git below.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: develop
-          fetch-depth: 0
+          fetch-depth: 0 # zizmor: ignore[artipacked]
 
       - name: Install stable toolchain
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
@@ -395,7 +397,7 @@ jobs:
           elif [ "$BUMP" = "auto" ]; then
             echo "Running cargo semver-checks to determine required bump..."
             if semver_check patch; then
-              BUMP=patch
+              BUMP="patch"
             elif [ "$MAJOR" = "0" ]; then
               # For 0.x crates the minor bump is the highest meaningful breaking
               # release; bumping to 1.0.0 is a deliberate stabilisation decision.
@@ -441,20 +443,24 @@ jobs:
             exit 1
           fi
 
-          echo "current=$CURRENT" >> "$GITHUB_OUTPUT"
-          echo "new=$NEW" >> "$GITHUB_OUTPUT"
-          echo "bump=$BUMP" >> "$GITHUB_OUTPUT"
-          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          {
+            echo "current=$CURRENT"
+            echo "new=$NEW"
+            echo "bump=$BUMP"
+            echo "name=$NAME"
+          } >> "$GITHUB_OUTPUT"
           echo "Current: $CURRENT → New: $NEW (bump: $BUMP)"
 
       - name: Bump Cargo.toml version
+        env:
+          NEW: ${{ steps.version.outputs.new }}
         run: |
-          NEW="${{ steps.version.outputs.new }}"
           sed -i "s/^version = \"[0-9]*\.[0-9]*\.[0-9]*\"/version = \"${NEW}\"/" Cargo.toml
 
       - name: Update CHANGELOG.md
+        env:
+          NEW: ${{ steps.version.outputs.new }}
         run: |
-          NEW="${{ steps.version.outputs.new }}"
           TODAY=$(date -u +%Y-%m-%d)
           if ! grep -q '^## \[Unreleased\]' CHANGELOG.md; then
             echo "::error::CHANGELOG.md has no '## [Unreleased]' section — add one before releasing."
@@ -514,9 +520,9 @@ jobs:
 
       - name: Commit and push release branch
         env:
+          NEW: ${{ steps.version.outputs.new }}
           NESTED_LOCKS: ${{ steps.nested.outputs.locks }}
         run: |
-          NEW="${{ steps.version.outputs.new }}"
           git checkout -b "release/v${NEW}"
           # shellcheck disable=SC2086 # NESTED_LOCKS is a whitespace-separated list
           git add Cargo.toml Cargo.lock $NESTED_LOCKS CHANGELOG.md
@@ -526,10 +532,10 @@ jobs:
       - name: Open pull request
         env:
           GH_TOKEN: ${{ github.token }}
+          NEW: ${{ steps.version.outputs.new }}
+          CURRENT: ${{ steps.version.outputs.current }}
           NESTED_LOCKS: ${{ steps.nested.outputs.locks }}
         run: |
-          NEW="${{ steps.version.outputs.new }}"
-          CURRENT="${{ steps.version.outputs.current }}"
           if [ "$CURRENT" = "$NEW" ]; then
             VERSION_CHANGE="\`${NEW}\` (first release, unchanged)"
           else
