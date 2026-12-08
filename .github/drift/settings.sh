@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Compares what the GitHub provider cannot check with a read-only App with tf/org's
 # `settings_check` output: merge settings, each ruleset's number of bypass actors, rulesets
-# created outside tf/org, and the settings set by hand (the pull request rule's extra
-# approval for unattributed changes, private vulnerability reporting, each crate's trusted
-# publishing on crates.io, each crate's listing on the website and in the organization
-# profile). One GraphQL query, plus one REST call per repository for private
-# vulnerability reporting, which GraphQL does not have, one crates.io request per crate,
-# and one request per listing page. Reads the expected values on stdin; prints one line per difference, and one
-# line starting "Settings check:" for anything it could not read.
+# created outside tf/org, repositories tf/org does not declare, and the settings set by
+# hand (the pull request rule's extra approval for unattributed changes, private
+# vulnerability reporting, each crate's trusted publishing on crates.io, each crate's
+# listing on the website and in the organization profile). One GraphQL query, plus one
+# REST call per repository for private vulnerability reporting, which GraphQL does not
+# have, one crates.io request per crate, and one request per listing page. Reads the
+# expected values on stdin; prints one line per difference, and one line starting
+# "Settings check:" for anything it could not read.
 #
 #   tofu -chdir=tf/org output -json settings_check | .github/drift/settings.sh
 #   jq '.planned_values.outputs.settings_check.value' plan.json | .github/drift/settings.sh
@@ -55,6 +56,7 @@ query=$(jq -r '
     + ([$names | to_entries[]
         | "r\(.key): repository(owner: \($owner | tojson), name: \(.value | tojson)) { \($fields) rulesets(first: 100) { nodes { name bypassActors { totalCount } rules(first: 50) { nodes { type parameters { ... on PullRequestParameters { requireExtraApprovalForUnattributedChanges } } } } } } }"]
        | join(" "))
+    + " org: organization(login: \($owner | tojson)) { repositories(first: 100) { totalCount nodes { name } } }"
     + " }"' <<<"$expected")
 
 # gh fails on any GraphQL error, but a repository that does not exist is one error next to
@@ -97,6 +99,25 @@ problems=$(jq -r '
         | select(. as $n | $want.rulesets | has($n) | not)
         | "\($name): ruleset \"\(.)\" is not in tf/org" )
     end' <<<"$paired")
+
+# Repositories in the organization that tf/org neither manages nor leaves out on purpose,
+# and exceptions for repositories that no longer exist.
+if ! org=$(jq -ce '.data.org.repositories | select(.nodes | type == "array")' <<<"$response"); then
+  unchecked+="${unchecked:+$'\n'}Settings check: could not list the organization's repositories"
+else
+  if [ "$(jq '.totalCount > (.nodes | length)' <<<"$org")" = true ]; then
+    unchecked+="${unchecked:+$'\n'}Settings check: the organization has more than 100 repositories; only the first 100 were compared"
+  fi
+  unmanaged=$(jq -r --argjson expected "$expected" '
+    [.nodes[].name] as $live
+    | ( $live[] | select(. as $n | ($expected.repositories | has($n)) or ($expected.unmanaged // {} | has($n)) | not)
+        | "\(.): in the organization but not in tf/org (add it to the repository map, or to unmanaged_repositories with a reason)" ),
+      ( $expected.unmanaged // {} | keys[] | select(. as $n | $live | index($n) | not)
+        | "\(.): listed in unmanaged_repositories but not in the organization" )' <<<"$org")
+  if [ -n "$unmanaged" ]; then
+    problems+="${problems:+$'\n'}$unmanaged"
+  fi
+fi
 
 # Private vulnerability reporting: REST only, for the repositories that exist.
 while IFS=$'\t' read -r name want; do

@@ -16,6 +16,8 @@ output "settings_check" {
   description = "Expected settings the provider cannot check, for .github/drift/settings.sh."
   value = {
     owner = "ashlar-display"
+    # Repositories left out on purpose (repositories.tf); any other undeclared one is reported.
+    unmanaged = local.unmanaged_repositories
     # Pages that list every crate, as a link to its repository: repository => file, read
     # from the repository's default branch (what GitHub and the website show).
     listings = {

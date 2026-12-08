@@ -38,12 +38,13 @@ rulesets' bypass actors through the REST API the provider uses, so the drift job
 those attributes out of its plan. `settings.tf` outputs what they should be, and
 `../../.github/drift/settings.sh` compares that with GitHub in one GraphQL query: the
 merge settings, how many bypass actors each ruleset has, whether a repository has a
-ruleset this configuration does not declare (no plan can see one), and the settings set
-by hand below (private vulnerability reporting through REST, one call per repository;
-crates.io through its public API, one request per crate, a second apart as crates.io
-asks, so a full run takes about half a minute). With an admin token
-the plan sees the merge settings and bypass actors too; the bypass actors themselves (who,
-not how many) are visible only to the plan with an admin token.
+ruleset this configuration does not declare (no plan can see one), whether the
+organization has a repository this configuration does not declare (below), and the
+settings set by hand below (private vulnerability reporting through REST, one call per
+repository; crates.io through its public API, one request per crate, a second apart as
+crates.io asks, so a full run takes about half a minute). With an admin token the plan
+sees the merge settings and bypass actors too; the bypass actors themselves (who, not how
+many) are visible only to the plan with an admin token.
 
 ```sh
 tofu output -json settings_check | ../../.github/drift/settings.sh
@@ -51,8 +52,16 @@ tofu output -json settings_check | ../../.github/drift/settings.sh
 
 It prints one line per difference, and one starting "Settings check:" for anything it
 could not read, and exits 0 (none), 1 (differences) or 2 (something not checked). Should
-it stop midway, it prints what it found so far and the line it stopped at, and exits 2. It authenticates through `gh`, outside OpenTofu: a data source would keep its
-request, the token included, in the state.
+it stop midway, it prints what it found so far and the line it stopped at, and exits 2.
+It authenticates through `gh`, outside OpenTofu: a data source would keep its request,
+the token included, in the state.
+
+Every repository in the organization, archived and private ones included, is either in
+the repository map or in `unmanaged_repositories` (`repositories.tf`), name and reason:
+any other is reported, and so is an entry in `unmanaged_repositories` for a repository
+that no longer exists. A name in both fails the plan. The drift App is installed on all
+repositories, so it sees a new one; the check reads the first 100 and says so when there
+are more.
 
 ## Renaming, moving and removing repositories
 
@@ -71,7 +80,8 @@ new key or profile is a new address. Planning the old address away fails on
   (above all a branch: destroying it deletes it); the rest is destroyed or created as the
   plan says.
 - **Stop managing, or archive**: archive it on GitHub by hand if that is the point, then
-  `tofu state rm 'module.crate["x"]'` and delete the entry; the plan shows no changes.
+  `tofu state rm 'module.crate["x"]'` and move the entry to `unmanaged_repositories` with
+  the reason; the plan shows no changes, and the settings check no longer expects it.
   A `removed` block cannot do this: it takes no `for_each` key.
 - **Deleted outside OpenTofu**: the drift issue shows a planned `create` and
   "repository not found". Do not apply the `create` (it makes an empty repository): restore

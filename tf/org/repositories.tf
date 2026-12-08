@@ -93,6 +93,12 @@ locals {
   }
 }
 
+# Repositories in the organization that this configuration leaves alone on purpose:
+# name => why. Any other repository not in the map above is reported by the drift job.
+locals {
+  unmanaged_repositories = {}
+}
+
 # What each profile takes from an entry above. A mistyped profile or key would otherwise
 # do nothing at all: the entry would match no module, or the key would be ignored.
 locals {
@@ -114,6 +120,7 @@ locals {
         : ["${name}: profile ${jsonencode(try(repo.profile, null))} is not one of ${join(", ", keys(local.profiles))}"]
       )
     ]),
+    [for name in keys(local.unmanaged_repositories) : "${name}: both managed and listed in unmanaged_repositories" if contains(keys(local.repositories), name)],
   )
 }
 

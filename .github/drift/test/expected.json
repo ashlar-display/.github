@@ -1,5 +1,8 @@
 {
   "owner": "ashlar-display",
+  "unmanaged": {
+    "old-experiment": "archived, kept for history"
+  },
   "listings": {
     ".github": "profile/README.md",
     "ashlar-display.github.io": "src/crates.md"
