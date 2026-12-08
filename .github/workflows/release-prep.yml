@@ -1,0 +1,655 @@
+# Shared release preparation for the crate repositories. Each crate calls it from a thin
+# release-prep.yml that keeps the workflow_dispatch input (a choice of auto, patch, minor
+# and major) and grants the permissions below:
+#
+#   jobs:
+#     prepare:
+#       permissions:
+#         contents: write
+#         pull-requests: write
+#       uses: ashlar-display/.github/.github/workflows/release-prep.yml@<commit> # vX.Y.Z
+#       with:
+#         bump: ${{ inputs.bump }}
+#         private-dependencies: heapless      # only where one is not in the public API
+#
+# The github context is the caller's: github.repository, github.ref and the token are
+# those of the crate repository.
+name: Release Prep
+
+on:
+  workflow_call:
+    inputs:
+      bump:
+        description: 'Version bump type: auto (let cargo semver-checks decide), patch, minor or major'
+        required: true
+        type: string
+      private-dependencies:
+        description: >-
+          Normal dependencies (by the name the crate uses for them) that appear nowhere in
+          its public API, separated by whitespace; every other normal dependency counts as
+          public, and a requirement on it that drops a breaking release is a breaking change
+        required: false
+        type: string
+        default: ''
+
+env:
+  CARGO_TERM_COLOR: always
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
+jobs:
+  prepare:
+    name: Prepare release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # A reusable workflow's inputs cannot be a choice: the caller's is, this checks it.
+      - name: Check inputs
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          case "$BUMP" in
+            auto | patch | minor | major ) ;;
+            * )
+              echo "::error::Unknown bump type '${BUMP}': expected auto, patch, minor or major."
+              exit 1 ;;
+          esac
+
+      # Always operates on develop (see checkout below). Fail loudly when started
+      # from another branch, whose copy of this workflow may be outdated. (A modified
+      # copy could remove this check; it only guards against mistakes.)
+      - name: Require develop
+        if: github.ref != 'refs/heads/develop'
+        run: |
+          echo "::error::Run this workflow from develop (started from ${GITHUB_REF})."
+          exit 1
+
+      # No credentials kept in .git/config: the steps below build the crate, so build
+      # scripts and proc macros of its dependencies run here. The push gets the token
+      # for itself alone. (The repositories are public: reading needs no token.)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: develop
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install stable toolchain
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+
+      # The crate is the package of the root Cargo.toml, read through cargo: its name,
+      # its version (a plain X.Y.Z, which this workflow bumps) and its library target,
+      # whose name the rustdoc JSON file takes.
+      - name: Read the crate
+        id: crate
+        run: |
+          MANIFEST="$(pwd -P)/Cargo.toml"
+          ROOT=$(cargo metadata --no-deps --format-version 1 |
+            jq -c --arg manifest "$MANIFEST" '[.packages[] | select(.manifest_path == $manifest)]')
+          if [ "$(jq length <<< "$ROOT")" != 1 ]; then
+            echo "::error::The root Cargo.toml is not a package (a virtual workspace?): this workflow releases the package of the root manifest."
+            exit 1
+          fi
+          NAME=$(jq -r '.[0].name' <<< "$ROOT")
+          VERSION=$(jq -r '.[0].version' <<< "$ROOT")
+          LIB=$(jq -r '[.[0].targets[] | select(any(.kind[]; . == "lib" or . == "rlib" or . == "proc-macro"))][0].name // ""' <<< "$ROOT")
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::${NAME}'s version is ${VERSION}: this workflow bumps a plain X.Y.Z version."
+            exit 1
+          fi
+          if [ -z "$LIB" ]; then
+            echo "::error::${NAME} has no library target for cargo semver-checks to check."
+            exit 1
+          fi
+          {
+            echo "name=$NAME"
+            echo "version=$VERSION"
+            echo "lib=${LIB//-/_}"
+          } >> "$GITHUB_OUTPUT"
+          echo "${NAME} ${VERSION} (library ${LIB})"
+
+      - name: Cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-release-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-release-
+
+      # Prebuilt, checksum-verified binary: the newest version listed in the pinned
+      # install-action's manifest, so it advances whenever Dependabot bumps the
+      # action. A fixed version would stop understanding the rustdoc JSON of newer
+      # stable toolchains. (Previously ~/.cargo/bin was restored from the Actions
+      # cache, which also holds the cargo/rustc proxies used by this job.)
+      - name: Install cargo-semver-checks
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-semver-checks
+
+      # cargo semver-checks compares only the crate's own API, in which a dependency's
+      # type is a path, the same whichever release of the dependency it resolves to: a
+      # public dependency moved to an incompatible release passes as "no semver update
+      # required" (hdmi-hal 0.4.1, yanked; plumbob 0.1.3). Two signs of a breaking change
+      # it cannot see are looked for here, against the release tag v$CURRENT:
+      # - a normal dependency whose requirement no longer accepts a breaking release
+      #   (0.y for 0.x, the major from 1.0) that the released requirement accepted
+      #   (^0.6 → ^0.7, >=0.4.3, <0.7 → >=0.5, <0.7); widening one (<0.6 → <0.7) is
+      #   not breaking by itself but can break old dependents, and is a warning. An
+      #   entry that changes its name (`package =`) or its target is compared with the
+      #   package's new entries;
+      # - a `### Breaking changes` heading under [Unreleased] in CHANGELOG.md (any case,
+      #   singular too, text after it allowed).
+      # Either one makes the release at least breaking: minor on 0.x, major from 1.0.
+      - name: Find breaking changes cargo semver-checks cannot see
+        id: breaking
+        env:
+          NAME: ${{ steps.crate.outputs.name }}
+          CURRENT: ${{ steps.crate.outputs.version }}
+          PRIVATE_DEPENDENCIES: ${{ inputs.private-dependencies }}
+        run: |
+          if ! git rev-parse -q --verify "refs/tags/v$CURRENT" >/dev/null; then
+            # Fine for a first release; the next step stops any other.
+            echo "No tag v$CURRENT: nothing released to compare with."
+            echo "tag=missing" >> "$GITHUB_OUTPUT"
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "tag=found" >> "$GITHUB_OUTPUT"
+          FOUND=false
+
+          if awk '{ l = tolower($0) }
+                  l ~ /^## \[unreleased\]/ { u = 1; next }
+                  /^## / { u = 0 }
+                  u && l ~ /^###[[:space:]]+breaking changes?([^[:alnum:]]|$)/ { f = 1 }
+                  END { exit !f }' CHANGELOG.md; then
+            echo "::notice::CHANGELOG.md has a Breaking changes heading under [Unreleased]."
+            FOUND=true
+          fi
+
+          # The normal dependencies (not dev or build; optional and target-specific ones
+          # included), as the name the crate uses, the package, target and requirement.
+          normal_deps() {
+            cargo metadata --no-deps --format-version 1 --manifest-path "$1" |
+              jq -r --arg name "$NAME" '.packages[] | select(.name == $name)
+                | .dependencies[] | select(.kind == null)
+                | [(.rename // .name), .name, (.target // "*"), .req] | @tsv'
+          }
+          git worktree add -q --detach "$RUNNER_TEMP/released" "v$CURRENT"
+          normal_deps "$RUNNER_TEMP/released/Cargo.toml" > "$RUNNER_TEMP/deps-released.tsv"
+          normal_deps Cargo.toml > "$RUNNER_TEMP/deps-develop.tsv"
+
+          # Each requirement becomes the range of breaking releases it accepts, as a
+          # half-open interval [lowest, past highest) of their first versions (1.0.0,
+          # 0.7.0, 0.0.3), from Cargo's rules for ^, ~, =, wildcards and comparisons.
+          python3 -I - "$RUNNER_TEMP/deps-released.tsv" "$RUNNER_TEMP/deps-develop.tsv" \
+              "$PRIVATE_DEPENDENCIES" > "$RUNNER_TEMP/deps-report.tsv" <<'PY'
+          import sys
+
+          INF = (1 << 62, 0, 0)
+
+          def version(text):
+              nums = []
+              for part in text.split("-")[0].split("+")[0].split("."):
+                  if part in ("*", "x", "X", ""):
+                      break
+                  nums.append(int(part))
+              return nums
+
+          def full(nums):
+              return tuple((nums + [0, 0, 0])[:3])
+
+          def bump(nums, i):
+              v = list(full(nums))
+              v[i] += 1
+              return tuple(v[: i + 1] + [0] * (2 - i))
+
+          def comparator(text):
+              text = text.strip()
+              for op in (">=", "<=", ">", "<", "=", "^", "~"):
+                  if text.startswith(op):
+                      rest = text[len(op):].strip()
+                      break
+              else:
+                  op, rest = ("=" if "*" in text or text.lower().startswith("x") else "^"), text
+              n = version(rest)
+              if not n:  # *
+                  return (0, 0, 0), INF
+              if op == "^":
+                  if n[0] > 0 or len(n) == 1:
+                      return full(n), bump(n, 0)
+                  if n[1] > 0 or len(n) == 2:
+                      return full(n), bump(n, 1)
+                  return full(n), bump(n, 2)
+              if op == "~":
+                  return full(n), bump(n, 0 if len(n) == 1 else 1)
+              if op == "=":
+                  return full(n), bump(n, len(n) - 1)
+              if op == ">=":
+                  return full(n), INF
+              if op == ">":
+                  return bump(n, len(n) - 1), INF
+              if op == "<":
+                  return (0, 0, 0), full(n)
+              return (0, 0, 0), bump(n, len(n) - 1)  # <=
+
+          def epoch(v):
+              a, b, c = v
+              return (a, 0, 0) if a else (0, b, 0) if b else (0, 0, c)
+
+          def next_epoch(e):
+              a, b, c = e
+              return (a + 1, 0, 0) if a else (0, b + 1, 0) if b else (0, 0, c + 1)
+
+          def epochs(req):
+              lo, hi = (0, 0, 0), INF
+              for part in req.split(","):
+                  l, h = comparator(part)
+                  lo, hi = max(lo, l), min(hi, h)
+              if hi == INF:
+                  return epoch(lo), INF
+              return epoch(lo), (hi if epoch(hi) == hi else next_epoch(epoch(hi)))
+
+          # Entries keyed by (name used, target), each holding (package, requirement).
+          def load(path):
+              deps = {}
+              with open(path) as f:
+                  for line in f:
+                      used, package, target, req = line.rstrip("\n").split("\t")
+                      deps[(used, target)] = (package, req)
+              return deps
+
+          def compare(old, new):
+              (olo, ohi), (nlo, nhi) = epochs(old), epochs(new)
+              if nlo > olo or nhi < ohi:
+                  return "breaking"
+              if nlo < olo or nhi > ohi:
+                  return "widened"
+              return "changed"
+
+          released, develop = load(sys.argv[1]), load(sys.argv[2])
+          private = set(sys.argv[3].split())
+          known = {used for used, _ in released} | {used for used, _ in develop}
+          for name in sorted(private - known):
+              print(f"unknown\t{name}\t-\t-\t-")
+
+          def show(kind, used, target, old, new):
+              if kind in ("breaking", "widened") and private & set(used):
+                  kind = "private"
+              used = " → ".join(dict.fromkeys(used))
+              target = " → ".join(dict.fromkeys(target))
+              print(f"{kind}\t{used}\t{target}\t{old}\t{new}")
+
+          for key in sorted(released.keys() & develop.keys()):
+              old, new = released[key][1], develop[key][1]
+              if old != new:
+                  show(compare(old, new), [key[0]], [key[1]], old, new)
+
+          # An entry that is gone may have moved: another name (`package =`) or another
+          # target for the same package. It keeps the breaking releases it accepted when
+          # one of the package's new entries accepts them all; otherwise it is compared
+          # with the closest of them.
+          removed = sorted(released.keys() - develop.keys())
+          added = sorted(develop.keys() - released.keys())
+          paired = set()
+          for r in removed:
+              package, old = released[r]
+              candidates = [a for a in added if develop[a][0] == package]
+              if not candidates:
+                  show("removed", [r[0]], [r[1]], old, "-")
+                  continue
+              order = ["changed", "widened", "breaking"]
+              kind, a = min(((compare(old, develop[a][1]), a) for a in candidates),
+                            key=lambda pair: order.index(pair[0]))
+              paired.update(candidates)
+              show("moved" if kind == "changed" else kind,
+                   [r[0], a[0]], [r[1], a[1]], old, develop[a][1])
+          for a in added:
+              if a not in paired:
+                  show("added", [a[0]], [a[1]], "-", develop[a][1])
+          PY
+
+          while IFS=$'\t' read -r kind dep target old new; do
+            where=""
+            [ "$target" != "*" ] && where=" (target $target)"
+            case "$kind" in
+              unknown )
+                echo "::error::private-dependencies names '${dep}', which is not a normal dependency of ${NAME}."
+                exit 1 ;;
+              breaking )
+                echo "::notice::${dep}${where}: '${old}' → '${new}' no longer accepts a breaking release of it that v${CURRENT} accepted."
+                FOUND=true ;;
+              widened )
+                echo "::warning::${dep}${where}: '${old}' → '${new}' accepts more breaking releases of it. Not breaking by itself, but it can break old dependents: check the baseline build before releasing it as a patch." ;;
+              private )
+                echo "${dep}${where}: '${old}' → '${new}' (listed as private, not counted)." ;;
+              * )
+                echo "${dep}${where}: ${kind}, '${old}' → '${new}'." ;;
+            esac
+          done < "$RUNNER_TEMP/deps-report.tsv"
+
+          echo "found=$FOUND" >> "$GITHUB_OUTPUT"
+          echo "Breaking changes cargo semver-checks cannot see: $FOUND"
+
+      - name: Determine bump type and new version
+        id: version
+        env:
+          # crates.io's data access policy requires an identifying User-Agent and
+          # answers curl's default one with 403.
+          CRATES_IO_UA: ${{ github.repository }} release-prep workflow (https://github.com/${{ github.repository }})
+          BUMP: ${{ inputs.bump }}
+          RELEASE_TAG: ${{ steps.breaking.outputs.tag }}
+          BREAKING_FOUND: ${{ steps.breaking.outputs.found }}
+          NAME: ${{ steps.crate.outputs.name }}
+          CURRENT: ${{ steps.crate.outputs.version }}
+          LIB: ${{ steps.crate.outputs.lib }}
+        run: |
+          MAJOR=$(echo "$CURRENT" | cut -d. -f1)
+          MINOR=$(echo "$CURRENT" | cut -d. -f2)
+          PATCH=$(echo "$CURRENT" | cut -d. -f3)
+
+          # Builds rustdoc JSON for v$CURRENT as released (its own Cargo.lock) and for
+          # develop, once. Errors exit explicitly: callers run inside `if`, where
+          # `bash -e` does not stop on a failing command.
+          locked_rustdoc() {
+            [ -n "${BASELINE_JSON:-}" ] && return 0
+            if ! git rev-parse -q --verify "refs/tags/v$CURRENT" >/dev/null; then
+              echo "::error::Tag v$CURRENT not found, so the released baseline cannot be built."
+              exit 1
+            fi
+            git worktree add -q --detach "$RUNNER_TEMP/baseline" "v$CURRENT" || exit 1
+            for side in baseline current; do
+              manifest=Cargo.toml
+              [ "$side" = baseline ] && manifest="$RUNNER_TEMP/baseline/Cargo.toml"
+              if ! RUSTC_BOOTSTRAP=1 cargo rustdoc --locked --all-features \
+                  --manifest-path "$manifest" --target-dir "$RUNNER_TEMP/$side-target" \
+                  -- -Zunstable-options --output-format json; then
+                echo "::error::Building rustdoc JSON for the $side failed."
+                exit 1
+              fi
+            done
+            BASELINE_JSON="$RUNNER_TEMP/baseline-target/doc/$LIB.json"
+            CURRENT_JSON="$RUNNER_TEMP/current-target/doc/$LIB.json"
+          }
+
+          # Succeeds when the API changes fit release type $1 and fails when they need
+          # a higher one. A check that reaches no verdict aborts the job rather than
+          # count as one. When the baseline from crates.io no longer builds (its
+          # dependency ranges now resolve to versions it does not compile against),
+          # the check runs again against v$CURRENT built with its own Cargo.lock,
+          # all features on both sides.
+          semver_check() {
+            local log="$RUNNER_TEMP/semver-$1.log"
+            if cargo semver-checks --release-type "$1" >"$log" 2>&1; then
+              cat "$log"; return 0
+            fi
+            cat "$log"
+            grep -q 'semver requires new' "$log" && return 1
+            if ! grep -q 'failed to build rustdoc' "$log"; then
+              echo "::error::cargo semver-checks reached no verdict for '$1'; see the log above."
+              exit 1
+            fi
+            echo "The crates.io baseline does not build; checking against v$CURRENT built with its own Cargo.lock."
+            locked_rustdoc
+            if cargo semver-checks --release-type "$1" \
+                --baseline-rustdoc "$BASELINE_JSON" --current-rustdoc "$CURRENT_JSON" >"$log" 2>&1; then
+              cat "$log"; return 0
+            fi
+            cat "$log"
+            grep -q 'semver requires new' "$log" && return 1
+            echo "::error::cargo semver-checks reached no verdict for '$1' against the locked baseline; see the log above."
+            exit 1
+          }
+
+          # First release: there is nothing on crates.io for semver-checks to compare
+          # against, so the version in Cargo.toml is released as it stands.
+          STATUS=$(curl -sS -A "$CRATES_IO_UA" -o /dev/null -w '%{http_code}' \
+            "https://crates.io/api/v1/crates/${NAME}")
+          case "$STATUS" in
+            200 ) FIRST=false ;;
+            404 ) FIRST=true ;;
+            * )
+              echo "::error::Unexpected HTTP $STATUS from crates.io while checking ${NAME}."
+              exit 1 ;;
+          esac
+
+          # A breaking change found by the step before: minor on 0.x, major from 1.0.
+          if [ "$MAJOR" = "0" ]; then BREAKING=minor; else BREAKING=major; fi
+          rank() {
+            case "$1" in none) echo 0 ;; patch) echo 1 ;; minor) echo 2 ;; major) echo 3 ;; esac
+          }
+
+          if [ "$FIRST" = true ]; then
+            if [ "$BUMP" != "auto" ]; then
+              echo "::error::${NAME} is not on crates.io yet: its first release takes the version in Cargo.toml (${CURRENT}). Run with bump 'auto'."
+              exit 1
+            fi
+            BUMP=none
+            echo "First release of ${NAME}: releasing ${CURRENT} as set in Cargo.toml."
+          elif [ "$RELEASE_TAG" != found ]; then
+            # On crates.io but untagged: v$CURRENT is still being released, or was set by
+            # hand. Either way there is nothing to compare with, and nothing to prepare.
+            echo "::error::Tag v${CURRENT} not found, though ${NAME} is on crates.io: there is no released v${CURRENT} to compare with. If v${CURRENT}'s release PR has merged, finish that release with Release Tag. If the version in Cargo.toml was set by hand, prepare that release by hand too: CHANGELOG.md stamped and lock files refreshed in a commit 'Release v${CURRENT}', merged into develop, then Release Tag."
+            exit 1
+          elif [ "$BREAKING_FOUND" = true ] && [ "$BUMP" = "auto" ]; then
+            # The highest bump auto picks (1.0.0 is a deliberate decision): nothing left
+            # for cargo semver-checks to decide.
+            BUMP=$BREAKING
+            echo "Breaking changes found above: bump $BUMP."
+          elif [ "$BREAKING_FOUND" = true ] && [ "$(rank "$BUMP")" -lt "$(rank "$BREAKING")" ]; then
+            echo "::error::'$BUMP' is not a breaking release, and the changes listed above are breaking: choose '$BREAKING'."
+            exit 1
+          elif [ "$BUMP" = "auto" ]; then
+            echo "Running cargo semver-checks to determine required bump..."
+            if semver_check patch; then
+              BUMP="patch"
+            elif [ "$MAJOR" = "0" ]; then
+              # For 0.x crates the minor bump is the highest meaningful breaking
+              # release; bumping to 1.0.0 is a deliberate stabilisation decision.
+              BUMP=minor
+            elif semver_check minor; then
+              BUMP=minor
+            else
+              BUMP=major
+            fi
+            echo "Auto-detected minimum required bump: $BUMP"
+          else
+            if [ "$MAJOR" = "0" ] && [ "$BUMP" = "major" ]; then
+              echo "::error::Cannot bump a 0.x crate to 1.0.0 with this workflow: stabilising is a deliberate decision. Prepare it by hand: on a branch, version 1.0.0 in Cargo.toml, CHANGELOG.md's [Unreleased] stamped '## [1.0.0] - <date>', lock files refreshed, committed as 'Release v1.0.0' and merged into develop; then run Release Tag."
+              exit 1
+            fi
+            if [ "$MAJOR" = "0" ] && [ "$BUMP" = "minor" ]; then
+              # Breaking on 0.x. cargo semver-checks takes --release-type minor
+              # literally and would refuse the breaking changes this release is for.
+              echo "Requested bump minor: a breaking release of a 0.x crate, so any API change fits."
+            elif [ "$BUMP" = "major" ]; then
+              # Any API change fits a major release: nothing for cargo semver-checks to
+              # check, and a baseline that does not build would stop the job for nothing.
+              echo "Requested bump major: a breaking release, so any API change fits."
+            else
+              echo "Validating requested bump type: $BUMP"
+              if ! semver_check "$BUMP"; then
+                echo "::error::semver-checks reports '$BUMP' is insufficient for the API changes present. Choose a higher bump type."
+                exit 1
+              fi
+            fi
+          fi
+
+          case "$BUMP" in
+            none)  NEW="$CURRENT" ;;
+            patch) NEW="${MAJOR}.${MINOR}.$((PATCH + 1))" ;;
+            minor) NEW="${MAJOR}.$((MINOR + 1)).0" ;;
+            major) NEW="$((MAJOR + 1)).0.0" ;;
+          esac
+
+          # A version already tagged is released or being released: a failed publish is
+          # re-run from its Publish run, not prepared again.
+          # Assigned first, so a failing ls-remote stops the step (bash -e) instead of
+          # reading as "no tag".
+          TAG_REF=$(git ls-remote --tags origin "refs/tags/v${NEW}")
+          if [ -n "$TAG_REF" ]; then
+            echo "::error::Tag v${NEW} already exists — finish that release (re-run its Publish run) instead of preparing it again."
+            exit 1
+          fi
+
+          {
+            echo "current=$CURRENT"
+            echo "new=$NEW"
+            echo "bump=$BUMP"
+          } >> "$GITHUB_OUTPUT"
+          echo "Current: $CURRENT → New: $NEW (bump: $BUMP)"
+
+      - name: Bump Cargo.toml version
+        env:
+          NEW: ${{ steps.version.outputs.new }}
+        run: |
+          # Only the version line of [package]: a `version =` line in a dependency's own
+          # table ([dependencies.foo]) is that dependency's requirement.
+          if ! awk -v new="$NEW" '
+              /^[[:space:]]*\[/ { in_package = ($0 ~ /^[[:space:]]*\[package\][[:space:]]*(#.*)?$/) }
+              in_package && !done && /^[[:space:]]*version[[:space:]]*=[[:space:]]*"[^"]*"/ {
+                sub(/"[^"]*"/, "\"" new "\""); done = 1
+              }
+              { print }
+              END { exit !done }' Cargo.toml > Cargo.toml.tmp; then
+            echo "::error::Cargo.toml has no version = \"…\" line under [package] to bump (an inherited version.workspace?)."
+            exit 1
+          fi
+          mv Cargo.toml.tmp Cargo.toml
+          GOT=$(cargo metadata --no-deps --format-version 1 |
+            jq -r --arg manifest "$(pwd -P)/Cargo.toml" '.packages[] | select(.manifest_path == $manifest) | .version')
+          if [ "$GOT" != "$NEW" ]; then
+            echo "::error::After the bump cargo reads the version as '${GOT}', not ${NEW}."
+            exit 1
+          fi
+
+      - name: Update CHANGELOG.md
+        env:
+          NEW: ${{ steps.version.outputs.new }}
+          # The one heading this step stamps; awk reads it from ENVIRON, where its
+          # backslashes stay as they are (awk -v would take them as escapes).
+          HEADING: '^## \[Unreleased\][[:space:]]*$'
+        run: |
+          TODAY=$(date -u +%Y-%m-%d)
+          if [ ! -f CHANGELOG.md ]; then
+            echo "::error::There is no CHANGELOG.md."
+            exit 1
+          fi
+          COUNT=$(grep -c "$HEADING" CHANGELOG.md || true)
+          if [ "$COUNT" != 1 ]; then
+            echo "::error::CHANGELOG.md has ${COUNT} lines '## [Unreleased]' (exactly that, trailing spaces allowed): it needs exactly one before releasing."
+            exit 1
+          fi
+          # A section for this version means it was prepared already (e.g. a first
+          # release whose publish has not run yet): run Release Tag instead.
+          if grep -qF "## [${NEW}]" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md already has a '## [${NEW}]' section — v${NEW} was prepared already; run Release Tag instead."
+            exit 1
+          fi
+          # Insert the new versioned header immediately after [Unreleased], leaving
+          # that section empty for the next cycle. The original blank line that
+          # followed [Unreleased] becomes the separator before the content.
+          awk -v new_hdr="## [${NEW}] - ${TODAY}" '
+            $0 ~ ENVIRON["HEADING"] { print "## [Unreleased]"; print ""; print new_hdr; next }
+            { print }
+          ' CHANGELOG.md > CHANGELOG.md.tmp
+          mv CHANGELOG.md.tmp CHANGELOG.md
+          if ! grep -qxF "## [${NEW}] - ${TODAY}" CHANGELOG.md; then
+            echo "::error::The '## [${NEW}] - ${TODAY}' header did not get into CHANGELOG.md."
+            exit 1
+          fi
+
+      - name: Refresh Cargo.lock
+        # Runs without --locked so Cargo regenerates the lock file to reflect
+        # the new package version; also acts as a quick compile sanity check.
+        run: cargo check
+
+      - name: Refresh nested lock files
+        id: nested
+        # Every tracked Cargo.lock below the root belongs to a nested workspace (a fuzz
+        # crate, an example) that CI builds with --locked, and records this crate's
+        # version through the path dependency. Resolving it again (cargo metadata, not
+        # --locked) changes only what no longer matches, that version: `cargo update`
+        # would bump every other dependency unreviewed, and `cargo update -p <crate>` fails
+        # when the lock file also holds this crate from crates.io (through a sibling).
+        run: |
+          # Assigned first, so a failing git stops the step (a process substitution would not).
+          TRACKED=$(git ls-files -- '*/Cargo.lock')
+          LOCKS=""
+          while IFS= read -r lock; do
+            [ -n "$lock" ] || continue
+            manifest="${lock%Cargo.lock}Cargo.toml"
+            if [ ! -f "$manifest" ]; then
+              echo "::error::${lock} is tracked, but there is no ${manifest} beside it."
+              exit 1
+            fi
+            echo "Refreshing ${lock}"
+            cargo metadata --format-version 1 --manifest-path "$manifest" >/dev/null
+            LOCKS="$LOCKS $lock"
+          done <<< "$TRACKED"
+          echo "locks=${LOCKS# }" >> "$GITHUB_OUTPUT"
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Commit and push release branch
+        env:
+          NEW: ${{ steps.version.outputs.new }}
+          NESTED_LOCKS: ${{ steps.nested.outputs.locks }}
+          TOKEN: ${{ github.token }}
+        run: |
+          git checkout -b "release/v${NEW}"
+          # shellcheck disable=SC2086 # NESTED_LOCKS is a whitespace-separated list
+          git add Cargo.toml Cargo.lock $NESTED_LOCKS CHANGELOG.md
+          git commit -m "Release v${NEW}"
+          # The token for this push alone, as actions/checkout would set it, but through
+          # git's environment: not in .git/config, not on a command line.
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::${AUTH}"
+          GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${AUTH}" \
+            git push origin "release/v${NEW}"
+
+      - name: Open pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEW: ${{ steps.version.outputs.new }}
+          CURRENT: ${{ steps.version.outputs.current }}
+          NESTED_LOCKS: ${{ steps.nested.outputs.locks }}
+        run: |
+          if [ "$CURRENT" = "$NEW" ]; then
+            VERSION_CHANGE="\`${NEW}\` (first release, unchanged)"
+          else
+            VERSION_CHANGE="\`${CURRENT}\` → \`${NEW}\`"
+          fi
+          LOCKS="\`Cargo.lock\`"
+          for lock in $NESTED_LOCKS; do
+            LOCKS="${LOCKS}, \`${lock}\`"
+          done
+          gh pr create \
+            --base develop \
+            --head "release/v${NEW}" \
+            --title "Release v${NEW}" \
+            --body "$(cat <<EOF
+          Automated release prep for **v${NEW}**.
+
+          | File | Change |
+          |---|---|
+          | \`Cargo.toml\` | ${VERSION_CHANGE} |
+          | \`CHANGELOG.md\` | \`[Unreleased]\` stamped with today's date |
+          | ${LOCKS} | regenerated |
+
+          Once CI passes and this PR merges, run the [Release Tag](${{ github.server_url }}/${{ github.repository }}/actions/workflows/release-tag.yml) workflow to push the tag and kick off publish.
+          EOF
+          )"
+
