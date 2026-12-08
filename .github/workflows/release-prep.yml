@@ -109,8 +109,11 @@ jobs:
       # - a normal dependency whose requirement no longer accepts a breaking release
       #   (0.y for 0.x, the major from 1.0) that the released requirement accepted
       #   (^0.6 → ^0.7, >=0.4.3, <0.7 → >=0.5, <0.7); widening one (<0.6 → <0.7) is
-      #   not breaking by itself but can break old dependents, and is a warning;
-      # - a `### Breaking changes` heading under [Unreleased] in CHANGELOG.md.
+      #   not breaking by itself but can break old dependents, and is a warning. An
+      #   entry that changes its name (`package =`) or its target is compared with the
+      #   package's new entries;
+      # - a `### Breaking changes` heading under [Unreleased] in CHANGELOG.md (any case,
+      #   singular too, text after it allowed).
       # Either one makes the release at least breaking: minor on 0.x, major from 1.0.
       - name: Find breaking changes cargo semver-checks cannot see
         id: breaking
@@ -130,21 +133,22 @@ jobs:
           echo "tag=found" >> "$GITHUB_OUTPUT"
           FOUND=false
 
-          if awk '/^## \[Unreleased\]/ { u = 1; next }
+          if awk '{ l = tolower($0) }
+                  l ~ /^## \[unreleased\]/ { u = 1; next }
                   /^## / { u = 0 }
-                  u && /^### Breaking changes[[:space:]]*$/ { f = 1 }
+                  u && l ~ /^###[[:space:]]+breaking changes?([^[:alnum:]]|$)/ { f = 1 }
                   END { exit !f }' CHANGELOG.md; then
-            echo "::notice::CHANGELOG.md has a '### Breaking changes' heading under [Unreleased]."
+            echo "::notice::CHANGELOG.md has a Breaking changes heading under [Unreleased]."
             FOUND=true
           fi
 
           # The normal dependencies (not dev or build; optional and target-specific ones
-          # included), as name, target and requirement.
+          # included), as the name the crate uses, the package, target and requirement.
           normal_deps() {
             cargo metadata --no-deps --format-version 1 --manifest-path "$1" |
               jq -r --arg name "$NAME" '.packages[] | select(.name == $name)
                 | .dependencies[] | select(.kind == null)
-                | [(.rename // .name), (.target // "*"), .req] | @tsv'
+                | [(.rename // .name), .name, (.target // "*"), .req] | @tsv'
           }
           git worktree add -q --detach "$RUNNER_TEMP/released" "v$CURRENT"
           normal_deps "$RUNNER_TEMP/released/Cargo.toml" > "$RUNNER_TEMP/deps-released.tsv"
@@ -221,39 +225,63 @@ jobs:
                   return epoch(lo), INF
               return epoch(lo), (hi if epoch(hi) == hi else next_epoch(epoch(hi)))
 
+          # Entries keyed by (name used, target), each holding (package, requirement).
           def load(path):
               deps = {}
               with open(path) as f:
                   for line in f:
-                      name, target, req = line.rstrip("\n").split("\t")
-                      deps[(name, target)] = req
+                      used, package, target, req = line.rstrip("\n").split("\t")
+                      deps[(used, target)] = (package, req)
               return deps
+
+          def compare(old, new):
+              (olo, ohi), (nlo, nhi) = epochs(old), epochs(new)
+              if nlo > olo or nhi < ohi:
+                  return "breaking"
+              if nlo < olo or nhi > ohi:
+                  return "widened"
+              return "changed"
 
           released, develop = load(sys.argv[1]), load(sys.argv[2])
           private = set(sys.argv[3].split())
-          known = {name for name, _ in released} | {name for name, _ in develop}
+          known = {used for used, _ in released} | {used for used, _ in develop}
           for name in sorted(private - known):
               print(f"unknown\t{name}\t-\t-\t-")
-          for key in sorted(released.keys() | develop.keys()):
-              name, target = key
-              old, new = released.get(key, "-"), develop.get(key, "-")
-              if old == new:
-                  continue
-              if old == "-":
-                  kind = "added"
-              elif new == "-":
-                  kind = "removed"
-              else:
-                  (olo, ohi), (nlo, nhi) = epochs(old), epochs(new)
-                  if nlo > olo or nhi < ohi:
-                      kind = "breaking"
-                  elif nlo < olo or nhi > ohi:
-                      kind = "widened"
-                  else:
-                      kind = "changed"
-              if name in private and kind in ("breaking", "widened"):
+
+          def show(kind, used, target, old, new):
+              if kind in ("breaking", "widened") and private & set(used):
                   kind = "private"
-              print(f"{kind}\t{name}\t{target}\t{old}\t{new}")
+              used = " → ".join(dict.fromkeys(used))
+              target = " → ".join(dict.fromkeys(target))
+              print(f"{kind}\t{used}\t{target}\t{old}\t{new}")
+
+          for key in sorted(released.keys() & develop.keys()):
+              old, new = released[key][1], develop[key][1]
+              if old != new:
+                  show(compare(old, new), [key[0]], [key[1]], old, new)
+
+          # An entry that is gone may have moved: another name (`package =`) or another
+          # target for the same package. It keeps the breaking releases it accepted when
+          # one of the package's new entries accepts them all; otherwise it is compared
+          # with the closest of them.
+          removed = sorted(released.keys() - develop.keys())
+          added = sorted(develop.keys() - released.keys())
+          paired = set()
+          for r in removed:
+              package, old = released[r]
+              candidates = [a for a in added if develop[a][0] == package]
+              if not candidates:
+                  show("removed", [r[0]], [r[1]], old, "-")
+                  continue
+              order = ["changed", "widened", "breaking"]
+              kind, a = min(((compare(old, develop[a][1]), a) for a in candidates),
+                            key=lambda pair: order.index(pair[0]))
+              paired.update(candidates)
+              show("moved" if kind == "changed" else kind,
+                   [r[0], a[0]], [r[1], a[1]], old, develop[a][1])
+          for a in added:
+              if a not in paired:
+                  show("added", [a[0]], [a[1]], "-", develop[a][1])
           PY
 
           while IFS=$'\t' read -r kind dep target old new; do
