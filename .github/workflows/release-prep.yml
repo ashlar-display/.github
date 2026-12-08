@@ -403,7 +403,9 @@ jobs:
             BUMP=none
             echo "First release of ${NAME}: releasing ${CURRENT} as set in Cargo.toml."
           elif [ "$RELEASE_TAG" != found ]; then
-            echo "::error::Tag v${CURRENT} not found, so the release cannot be compared with what was released."
+            # On crates.io but untagged: v$CURRENT is still being released, or was set by
+            # hand. Either way there is nothing to compare with, and nothing to prepare.
+            echo "::error::Tag v${CURRENT} not found, though ${NAME} is on crates.io: there is no released v${CURRENT} to compare with. If v${CURRENT}'s release PR has merged, finish that release with Release Tag. If the version in Cargo.toml was set by hand, prepare that release by hand too: CHANGELOG.md stamped and lock files refreshed in a commit 'Release v${CURRENT}', merged into develop, then Release Tag."
             exit 1
           elif [ "$BREAKING_FOUND" = true ] && [ "$BUMP" = "auto" ]; then
             # The highest bump auto picks (1.0.0 is a deliberate decision): nothing left
@@ -429,13 +431,17 @@ jobs:
             echo "Auto-detected minimum required bump: $BUMP"
           else
             if [ "$MAJOR" = "0" ] && [ "$BUMP" = "major" ]; then
-              echo "::error::Cannot bump a 0.x crate to 1.0.0 via this workflow — stabilising to 1.0.0 is a deliberate decision. Update Cargo.toml manually."
+              echo "::error::Cannot bump a 0.x crate to 1.0.0 with this workflow: stabilising is a deliberate decision. Prepare it by hand: on a branch, version 1.0.0 in Cargo.toml, CHANGELOG.md's [Unreleased] stamped '## [1.0.0] - <date>', lock files refreshed, committed as 'Release v1.0.0' and merged into develop; then run Release Tag."
               exit 1
             fi
             if [ "$MAJOR" = "0" ] && [ "$BUMP" = "minor" ]; then
               # Breaking on 0.x. cargo semver-checks takes --release-type minor
               # literally and would refuse the breaking changes this release is for.
               echo "Requested bump minor: a breaking release of a 0.x crate, so any API change fits."
+            elif [ "$BUMP" = "major" ]; then
+              # Any API change fits a major release: nothing for cargo semver-checks to
+              # check, and a baseline that does not build would stop the job for nothing.
+              echo "Requested bump major: a breaking release, so any API change fits."
             else
               echo "Validating requested bump type: $BUMP"
               if ! semver_check "$BUMP"; then
