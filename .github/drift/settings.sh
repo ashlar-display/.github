@@ -4,11 +4,12 @@
 # created outside tf/org, repositories tf/org does not declare, and the settings set by
 # hand (the pull request rule's extra approval for unattributed changes, private
 # vulnerability reporting, each crate's trusted publishing on crates.io, each crate's
-# listing on the website and in the organization profile). One GraphQL query, plus one
-# REST call per repository for private vulnerability reporting, which GraphQL does not
-# have, one crates.io request per crate, and one request per listing page. Reads the
-# expected values on stdin; prints one line per difference, and one line starting
-# "Settings check:" for anything it could not read.
+# listing on the website and in the organization profile), and the files each repository
+# relies on. One GraphQL query, plus one REST call per repository for private
+# vulnerability reporting, which GraphQL does not have, one crates.io request per crate,
+# one request per listing page, and one per expected file. Reads the expected values on
+# stdin; prints one line per difference, and one line starting "Settings check:" for
+# anything it could not read.
 #
 #   tofu -chdir=tf/org output -json settings_check | .github/drift/settings.sh
 #   jq '.planned_values.outputs.settings_check.value' plan.json | .github/drift/settings.sh
@@ -206,6 +207,33 @@ while IFS=$'\t' read -r repository path; do
     fi
   done < <(jq -r '.[] | select(.want.crates_io != null) | .name' <<<"$paired")
 done < <(jq -r '.listings // {} | to_entries[] | [.key, .value] | @tsv' <<<"$expected")
+
+# The files each repository relies on, for the repositories that exist: read from their
+# branch (the default one when ref is null) and, with a pattern, holding a line that matches
+# it. Fields are separated by the unit separator: `read` would merge two tabs, and ref and
+# pattern can be empty.
+sep=$'\x1f'
+while IFS="$sep" read -r name path ref pattern requires; do
+  url="repos/$owner/$name/contents/$path"
+  where="$path"
+  if [ -n "$ref" ]; then
+    url+="?ref=$ref"
+    where+=" on $ref"
+  fi
+  if ! gh api -H "Accept: application/vnd.github.raw" "$url" >"$body" 2>"$err"; then
+    if grep -q '(HTTP 404)' "$err"; then
+      problems+="${problems:+$'\n'}$name: no $where"
+    else
+      unchecked+="${unchecked:+$'\n'}Settings check: could not read $name/$where: $(tr '\n' ' ' <"$err")"
+    fi
+    continue
+  fi
+  if [ -n "$pattern" ] && ! grep -qE -- "$pattern" "$body"; then
+    problems+="${problems:+$'\n'}$name: $where does not ${requires:-match $pattern}"
+  fi
+done < <(jq -r --arg sep "$sep" '.[] | select(.got != null) | .name as $name
+  | .want.files // {} | to_entries[]
+  | [$name, .key, (.value.ref // ""), (.value.pattern // ""), (.value.requires // "")] | join($sep)' <<<"$paired")
 
 reported=1
 if [ -n "$problems" ]; then
