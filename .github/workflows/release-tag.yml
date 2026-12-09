@@ -70,8 +70,8 @@ jobs:
           echo "::error::Run this workflow from develop (started from ${GITHUB_REF})."
           exit 1
 
-      # No credentials kept in .git/config: each push gets the token for itself alone.
-      # (The repositories are public: reading needs no token.)
+      # No credentials kept in .git/config: git only reads here (the repositories are
+      # public), and every write goes through the API with the token given to gh.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: develop
@@ -155,11 +155,6 @@ jobs:
             exit 1
           fi
 
-      - name: Configure git
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-
       # The promote commit is develop's tree with develop and main as parents (what
       # `git merge -s ours` makes), created through the API rather than on the runner:
       # with no author or committer given, GitHub signs it as github-actions[bot], so it
@@ -206,9 +201,12 @@ jobs:
           fi
           gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/${BRANCH}" --silent || true
 
-      - name: Create and push tag
+      # An annotated tag on main, created through the API like the promote commit: with
+      # no tagger given, GitHub signs it. Main is already promoted here and no rule
+      # requires signed tags, so an unsigned tag is a warning, not a half-done release.
+      - name: Create tag
         env:
-          TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.crate.outputs.version }}
         run: |
           git fetch origin main
@@ -218,13 +216,18 @@ jobs:
             echo "::error::origin/main does not match the promoted release commit — not tagging v${VERSION}."
             exit 1
           fi
-          git tag "v${VERSION}" origin/main -m "Release v${VERSION}"
-          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
-          echo "::add-mask::${AUTH}"
-          GIT_CONFIG_COUNT=1 \
-            GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" \
-            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${AUTH}" \
-            git push origin "refs/tags/v${VERSION}"
+          MAIN_SHA=$(git rev-parse origin/main)
+          TAG=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags" \
+            -f tag="v${VERSION}" \
+            -f message="Release v${VERSION}" \
+            -f object="$MAIN_SHA" \
+            -f type=commit)
+          TAG_SHA=$(jq -r .sha <<< "$TAG")
+          if [ "$(jq -r .verification.verified <<< "$TAG")" != true ]; then
+            echo "::warning::The tag object for v${VERSION} is not signed (verification: $(jq -c .verification <<< "$TAG"))."
+          fi
+          gh api "repos/${GITHUB_REPOSITORY}/git/refs" \
+            -f ref="refs/tags/v${VERSION}" -f sha="$TAG_SHA" --silent
 
       - name: Trigger publish workflow
         env:
