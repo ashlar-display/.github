@@ -160,27 +160,31 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
+      # The promote commit is develop's tree with develop and main as parents (what
+      # `git merge -s ours` makes), created through the API rather than on the runner:
+      # with no author or committer given, GitHub signs it as github-actions[bot], so it
+      # meets a branch rule requiring signed commits.
       - name: Promote develop → main via PR
         env:
           GH_TOKEN: ${{ github.token }}
-          TOKEN: ${{ github.token }}
           VERSION: ${{ steps.crate.outputs.version }}
         run: |
-          # The token for each push alone, as actions/checkout would set it, but through
-          # git's environment: not in .git/config, not on a command line.
-          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
-          echo "::add-mask::${AUTH}"
-          push() {
-            GIT_CONFIG_COUNT=1 \
-              GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" \
-              GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${AUTH}" \
-              git push "$@"
-          }
           BRANCH="release-promote/v${VERSION}"
-          git fetch origin main
-          git merge origin/main --allow-unrelated-histories -s ours \
-            -m "Release v${VERSION}: promote develop to main"
-          push origin "HEAD:refs/heads/${BRANCH}"
+          DEVELOP_SHA=$(git rev-parse HEAD)
+          TREE=$(git rev-parse 'HEAD^{tree}')
+          MAIN_SHA=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq .object.sha)
+          COMMIT=$(gh api "repos/${GITHUB_REPOSITORY}/git/commits" \
+            -f message="Release v${VERSION}: promote develop to main" \
+            -f tree="$TREE" \
+            -f "parents[]=${DEVELOP_SHA}" \
+            -f "parents[]=${MAIN_SHA}")
+          SHA=$(jq -r .sha <<< "$COMMIT")
+          if [ "$(jq -r .verification.verified <<< "$COMMIT")" != true ]; then
+            echo "::error::The promote commit ${SHA} is not signed (verification: $(jq -c .verification <<< "$COMMIT")) — not promoting."
+            exit 1
+          fi
+          gh api "repos/${GITHUB_REPOSITORY}/git/refs" \
+            -f ref="refs/heads/${BRANCH}" -f sha="$SHA" --silent
           PR_URL=$(gh pr create \
             --base main \
             --head "${BRANCH}" \
@@ -200,7 +204,7 @@ jobs:
             echo "::error::Could not merge $PR_URL into main — not tagging."
             exit 1
           fi
-          push origin --delete "${BRANCH}" || true
+          gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/${BRANCH}" --silent || true
 
       - name: Create and push tag
         env:
