@@ -40,6 +40,11 @@ jobs:
   tag:
     name: Promote to main and tag
     runs-on: ubuntu-latest
+    # One release at a time per repository: two runs would both pass the tag check and
+    # both promote. A second run waits, then stops at the tag check.
+    concurrency:
+      group: release-tag-${{ github.repository }}
+      cancel-in-progress: false
     permissions:
       contents: write
       actions: write # `gh workflow run publish.yml` (workflow_dispatch) needs write
@@ -49,7 +54,8 @@ jobs:
         env:
           WORKFLOWS: ${{ inputs.workflows }}
         run: |
-          read -ra FILES <<< "$WORKFLOWS"
+          # -d '': read every line, not only the first (the input may be a YAML block).
+          read -r -d '' -a FILES <<< "$WORKFLOWS" || true
           if [ "${#FILES[@]}" -eq 0 ]; then
             echo "::error::No workflows given: at least ci.yml must have passed before tagging."
             exit 1
@@ -124,7 +130,8 @@ jobs:
           WORKFLOWS: ${{ inputs.workflows }}
         run: |
           SHA=$(git rev-parse HEAD)
-          read -ra FILES <<< "$WORKFLOWS"
+          # -d '': read every line, not only the first (the input may be a YAML block).
+          read -r -d '' -a FILES <<< "$WORKFLOWS" || true
           for WF in "${FILES[@]}"; do
             RESULT=$(gh run list \
               --branch develop \
@@ -168,6 +175,13 @@ jobs:
           DEVELOP_SHA=$(git rev-parse HEAD)
           TREE=$(git rev-parse 'HEAD^{tree}')
           MAIN_SHA=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq .object.sha)
+          # A re-run after main was promoted but the tag was not made: develop is already
+          # in main, so promoting again would only add an empty merge. Go on to the tag.
+          STATUS=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${MAIN_SHA}...${DEVELOP_SHA}" --jq .status)
+          if [ "$STATUS" = behind ] || [ "$STATUS" = identical ]; then
+            echo "develop@${DEVELOP_SHA} is already in main@${MAIN_SHA}: not promoting again."
+            exit 0
+          fi
           COMMIT=$(gh api "repos/${GITHUB_REPOSITORY}/git/commits" \
             -f message="Release v${VERSION}: promote develop to main" \
             -f tree="$TREE" \
@@ -199,7 +213,7 @@ jobs:
             echo "::error::Could not merge $PR_URL into main — not tagging."
             exit 1
           fi
-          gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/${BRANCH}" --silent || true
+          # The repositories delete a PR's branch once it merges: release-promote/vX is gone.
 
       # An annotated tag on main, created through the API like the promote commit: with
       # no tagger given, GitHub signs it. Main is already promoted here and no rule
