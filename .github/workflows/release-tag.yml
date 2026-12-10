@@ -1,0 +1,252 @@
+# Shared release tagging for the crate repositories, run once the release PR that
+# release-prep.yml opened has merged into develop: promotes develop to main through a PR,
+# tags the release on main and starts the crate's publish.yml. Each crate calls it from a
+# thin release-tag.yml (workflow_dispatch) that grants the permissions below:
+#
+#   jobs:
+#     tag:
+#       permissions:
+#         contents: write
+#         actions: write
+#         pull-requests: write
+#       uses: ashlar-display/.github/.github/workflows/release-tag.yml@<commit> # vX.Y.Z
+#       with:
+#         workflows: ci.yml fuzz.yml   # only where more than ci.yml runs on each push to develop
+#
+# The github context is the caller's: github.repository, github.ref and the token are
+# those of the crate repository.
+name: Release Tag
+
+on:
+  workflow_call:
+    inputs:
+      workflows:
+        description: >-
+          The crate repository's workflow files that run on every push to develop and must
+          have passed on the release commit before it is promoted, separated by whitespace
+        required: false
+        type: string
+        default: ci.yml
+
+env:
+  CARGO_TERM_COLOR: always
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
+jobs:
+  tag:
+    name: Promote to main and tag
+    runs-on: ubuntu-latest
+    # One release at a time per repository: two runs would both pass the tag check and
+    # both promote. A second run waits, then stops at the tag check.
+    concurrency:
+      group: release-tag-${{ github.repository }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      actions: write # `gh workflow run publish.yml` (workflow_dispatch) needs write
+      pull-requests: write
+    steps:
+      - name: Check inputs
+        env:
+          WORKFLOWS: ${{ inputs.workflows }}
+        run: |
+          # -d '': read every line, not only the first (the input may be a YAML block).
+          read -r -d '' -a FILES <<< "$WORKFLOWS" || true
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "::error::No workflows given: at least ci.yml must have passed before tagging."
+            exit 1
+          fi
+          for WF in "${FILES[@]}"; do
+            if ! [[ "$WF" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]]; then
+              echo "::error::'${WF}' is not a workflow file name (expected e.g. ci.yml)."
+              exit 1
+            fi
+          done
+
+      # Always operates on develop (see checkout below). Fail loudly when started
+      # from another branch, whose copy of this workflow may be outdated. (A modified
+      # copy could remove this check; it only guards against mistakes.)
+      - name: Require develop
+        if: github.ref != 'refs/heads/develop'
+        run: |
+          echo "::error::Run this workflow from develop (started from ${GITHUB_REF})."
+          exit 1
+
+      # No credentials kept in .git/config: git only reads here (the repositories are
+      # public), and every write goes through the API with the token given to gh.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: develop
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install stable toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+
+      # The version of the package of the root Cargo.toml, read through cargo as
+      # release-prep.yml reads it.
+      - name: Read the crate
+        id: crate
+        run: |
+          MANIFEST="$(pwd -P)/Cargo.toml"
+          ROOT=$(cargo metadata --no-deps --format-version 1 |
+            jq -c --arg manifest "$MANIFEST" '[.packages[] | select(.manifest_path == $manifest)]')
+          if [ "$(jq length <<< "$ROOT")" != 1 ]; then
+            echo "::error::The root Cargo.toml is not a package (a virtual workspace?): this workflow tags the package of the root manifest."
+            exit 1
+          fi
+          NAME=$(jq -r '.[0].name' <<< "$ROOT")
+          VERSION=$(jq -r '.[0].version' <<< "$ROOT")
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::${NAME}'s version is ${VERSION}: this workflow tags a plain X.Y.Z version."
+            exit 1
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Tag will be: v${VERSION}"
+
+      - name: Verify release commit is on develop
+        env:
+          VERSION: ${{ steps.crate.outputs.version }}
+        run: |
+          # The release PR's commit, or its squash merge ("Release vX.Y.Z (#N)").
+          RELEASE_SHA=$(git log -E --grep="^Release v${VERSION//./\\.}( \(#[0-9]+\))?$" \
+            --format="%H" | head -1)
+          if [ -z "$RELEASE_SHA" ]; then
+            echo "::error::No 'Release v${VERSION}' commit found on develop. Has the release PR been merged into develop?"
+            exit 1
+          fi
+
+      # The workflows start on every push to develop; wait for them after merging the
+      # release PR (a fuzz smoke run takes several minutes).
+      - name: Verify workflows are green on develop
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOWS: ${{ inputs.workflows }}
+        run: |
+          SHA=$(git rev-parse HEAD)
+          # -d '': read every line, not only the first (the input may be a YAML block).
+          read -r -d '' -a FILES <<< "$WORKFLOWS" || true
+          for WF in "${FILES[@]}"; do
+            RESULT=$(gh run list \
+              --branch develop \
+              --workflow "$WF" \
+              --json headSha,status,conclusion \
+              --limit 20 \
+              | jq -r --arg sha "$SHA" '
+                  [.[] | select(.headSha == $sha)] as $runs
+                  | ([$runs[] | select(.status == "completed")] | first | .conclusion)
+                    // (if ($runs | length) > 0 then "still-running" else "not-found" end)')
+            case "$RESULT" in
+              success ) echo "${WF} on develop@${SHA}: success" ;;
+              still-running )
+                echo "::error::${WF} on develop@${SHA} has not finished yet — re-run this workflow once it has."
+                exit 1 ;;
+              * )
+                echo "::error::${WF} conclusion on develop@${SHA} is '${RESULT}' — must be 'success' before tagging."
+                exit 1 ;;
+            esac
+          done
+
+      - name: Check tag does not already exist
+        env:
+          VERSION: ${{ steps.crate.outputs.version }}
+        run: |
+          if git ls-remote --tags origin "refs/tags/v${VERSION}" | grep -q .; then
+            echo "::error::Tag v${VERSION} already exists — was this release already published?"
+            exit 1
+          fi
+
+      # The promote commit is develop's tree with develop and main as parents (what
+      # `git merge -s ours` makes), created through the API rather than on the runner:
+      # with no author or committer given, GitHub signs it as github-actions[bot], so it
+      # meets a branch rule requiring signed commits.
+      - name: Promote develop → main via PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.crate.outputs.version }}
+        run: |
+          BRANCH="release-promote/v${VERSION}"
+          DEVELOP_SHA=$(git rev-parse HEAD)
+          TREE=$(git rev-parse 'HEAD^{tree}')
+          MAIN_SHA=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq .object.sha)
+          # A re-run after main was promoted but the tag was not made: develop is already
+          # in main, so promoting again would only add an empty merge. Go on to the tag.
+          STATUS=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${MAIN_SHA}...${DEVELOP_SHA}" --jq .status)
+          if [ "$STATUS" = behind ] || [ "$STATUS" = identical ]; then
+            echo "develop@${DEVELOP_SHA} is already in main@${MAIN_SHA}: not promoting again."
+            exit 0
+          fi
+          COMMIT=$(gh api "repos/${GITHUB_REPOSITORY}/git/commits" \
+            -f message="Release v${VERSION}: promote develop to main" \
+            -f tree="$TREE" \
+            -f "parents[]=${DEVELOP_SHA}" \
+            -f "parents[]=${MAIN_SHA}")
+          SHA=$(jq -r .sha <<< "$COMMIT")
+          if [ "$(jq -r .verification.verified <<< "$COMMIT")" != true ]; then
+            echo "::error::The promote commit ${SHA} is not signed (verification: $(jq -c .verification <<< "$COMMIT")) — not promoting."
+            exit 1
+          fi
+          gh api "repos/${GITHUB_REPOSITORY}/git/refs" \
+            -f ref="refs/heads/${BRANCH}" -f sha="$SHA" --silent
+          PR_URL=$(gh pr create \
+            --base main \
+            --head "${BRANCH}" \
+            --title "Release v${VERSION}" \
+            --body "Promote release v${VERSION} from develop to main.")
+          MERGED=false
+          for attempt in 1 2 3; do
+            if gh pr merge "$PR_URL" --merge; then
+              MERGED=true
+              break
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              sleep 10
+            fi
+          done
+          if [ "$MERGED" != true ]; then
+            echo "::error::Could not merge $PR_URL into main — not tagging."
+            exit 1
+          fi
+          # The repositories delete a PR's branch once it merges: release-promote/vX is gone.
+
+      # An annotated tag on main, created through the API like the promote commit: with
+      # no tagger given, GitHub signs it. Main is already promoted here and no rule
+      # requires signed tags, so an unsigned tag is a warning, not a half-done release.
+      - name: Create tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.crate.outputs.version }}
+        run: |
+          git fetch origin main
+          # Release tags cannot be moved or deleted (ruleset), so refuse to tag
+          # unless main now holds exactly the tree that was promoted.
+          if [ "$(git rev-parse 'origin/main^{tree}')" != "$(git rev-parse 'HEAD^{tree}')" ]; then
+            echo "::error::origin/main does not match the promoted release commit — not tagging v${VERSION}."
+            exit 1
+          fi
+          MAIN_SHA=$(git rev-parse origin/main)
+          TAG=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags" \
+            -f tag="v${VERSION}" \
+            -f message="Release v${VERSION}" \
+            -f object="$MAIN_SHA" \
+            -f type=commit)
+          TAG_SHA=$(jq -r .sha <<< "$TAG")
+          if [ "$(jq -r .verification.verified <<< "$TAG")" != true ]; then
+            echo "::warning::The tag object for v${VERSION} is not signed (verification: $(jq -c .verification <<< "$TAG"))."
+          fi
+          gh api "repos/${GITHUB_REPOSITORY}/git/refs" \
+            -f ref="refs/tags/v${VERSION}" -f sha="$TAG_SHA" --silent
+
+      - name: Trigger publish workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.crate.outputs.version }}
+        run: |
+          gh workflow run publish.yml --ref "v${VERSION}"
+          echo "Triggered Publish workflow for v${VERSION}."
