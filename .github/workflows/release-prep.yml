@@ -649,7 +649,7 @@ jobs:
           | \`CHANGELOG.md\` | \`[Unreleased]\` stamped with today's date |
           | ${LOCKS} | regenerated |
 
-          Once CI passes and this PR merges, run the [Release Tag](${{ github.server_url }}/${{ github.repository }}/actions/workflows/release-tag.yml) workflow to push the tag and kick off publish.
+          Once CI passes and this PR merges, run the [Release Tag](${{ github.server_url }}/${{ github.repository }}/actions/workflows/release-tag.yml) workflow to promote develop to main, tag the release and kick off publish.
           EOF
           )"
 
