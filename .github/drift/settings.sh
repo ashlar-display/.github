@@ -135,8 +135,9 @@ done < <(jq -r '.[] | select(.got != null and .want.private_vulnerability_report
 # Trusted publishing on crates.io. Its publisher configuration needs a crates.io token, so
 # this reads what is public, in one request per crate: "trusted publishing only", and
 # which repository published the latest release (the newest version not yanked). A crate's
-# first version is published with a token (see crate-standards.md), so a first and only
-# version without trusted publishing is expected. crates.io asks clients to name
+# first version is published with a token, as trusted publishing can only be set up for a
+# crate that exists on crates.io, so a first and only version without trusted publishing
+# is expected. crates.io asks clients to name
 # themselves and to send at most one request a second.
 user_agent="ashlar-display settings check (https://github.com/ashlar-display/.github)"
 delay=${CRATES_IO_DELAY:-1}

@@ -1,7 +1,6 @@
-# A crate's repository: the GitHub part of the one-time setup for a new crate in
-# crate-standards.md, on top of the settings every repository shares
-# (../repository): develop as the default branch, the rulesets and the release
-# environment.
+# A crate's repository: the GitHub part of a new crate's one-time setup, on top of
+# the settings every repository shares (../repository): develop as the default
+# branch, the rulesets and the release environment.
 
 # Lower bounds only: the root module (versions.tf) pins the exact versions.
 terraform {
