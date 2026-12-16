@@ -111,14 +111,14 @@ jobs:
           fi
 
       - name: Install stable toolchain
-        if: steps.main.outputs.on_main == 'true'
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
 
       # The package of the root Cargo.toml, read through cargo as release-prep.yml reads it.
+      # Off main too: a stray tag with the wrong version fails the run rather than passing
+      # with everything skipped.
       - name: Check tag matches the crate version
-        if: steps.main.outputs.on_main == 'true'
         id: crate
         run: |
           MANIFEST="$(pwd -P)/Cargo.toml"
