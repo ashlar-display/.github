@@ -1,0 +1,255 @@
+# Shared first stage of publishing a crate release, run on a release tag: checks the tag is
+# on main and matches the crate's version, refuses a [patch], packages the crate, and
+# writes the release summary the approver of the `release` environment reviews. The
+# crate's publish.yml then runs its own CI, attests the package's sha256 (the crate's
+# repository stays the attestation's signer), and calls publish.yml here, which packages
+# the crate again and uploads it only if the sha256 is the reviewed one. The caller:
+#
+#   on:
+#     push:
+#       tags: ['v[0-9]+.[0-9]+.[0-9]+']
+#     workflow_dispatch:            # Release Tag dispatches it on the tag
+#   concurrency:
+#     group: publish-${{ github.ref }}
+#     cancel-in-progress: false
+#   permissions: {}
+#   jobs:
+#     prepare:
+#       permissions:
+#         contents: read
+#       uses: ashlar-display/.github/.github/workflows/publish-prepare.yml@<commit> # vX.Y.Z
+#     ci:
+#       needs: prepare
+#       if: needs.prepare.outputs.on-main == 'true'
+#       permissions:
+#         contents: read
+#       # zizmor suggests `$/`, which actionlint 1.7.12 rejects.
+#       uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository]
+#     attest:
+#       needs: prepare # not ci: nothing that compiled code may choose what is signed
+#       if: needs.prepare.outputs.on-main == 'true'
+#       runs-on: ubuntu-latest
+#       permissions:
+#         id-token: write
+#         attestations: write
+#       steps:
+#         - uses: actions/attest-build-provenance@<commit> # vX.Y.Z
+#           with:
+#             subject-name: ${{ needs.prepare.outputs.crate-file }}
+#             subject-digest: sha256:${{ needs.prepare.outputs.crate-sha256 }}
+#     publish:
+#       needs: [prepare, ci, attest]
+#       if: needs.prepare.outputs.on-main == 'true'
+#       permissions:
+#         id-token: write
+#         contents: write
+#       uses: ashlar-display/.github/.github/workflows/publish.yml@<commit> # vX.Y.Z
+#       with:
+#         crate-sha256: ${{ needs.prepare.outputs.crate-sha256 }}
+#         toolchain: ${{ needs.prepare.outputs.toolchain }}
+#       secrets:
+#         CRATES_IO_FIRST_PUBLISH_TOKEN: ${{ secrets.CRATES_IO_FIRST_PUBLISH_TOKEN }}
+#
+# The github context is the caller's: github.repository, github.ref and the token are
+# those of the crate repository.
+name: Publish Prepare
+
+on:
+  workflow_call:
+    outputs:
+      on-main:
+        description: "'true' when the run is on a release tag on main, so the release proceeds"
+        value: ${{ jobs.prepare.outputs.on-main }}
+      crate-sha256:
+        description: The sha256 of the packaged .crate, as the release summary shows it
+        value: ${{ jobs.prepare.outputs.crate-sha256 }}
+      crate-file:
+        description: The file name of the packaged .crate
+        value: ${{ jobs.prepare.outputs.crate-file }}
+      toolchain:
+        description: The Rust version that packaged the .crate
+        value: ${{ jobs.prepare.outputs.toolchain }}
+
+env:
+  CARGO_TERM_COLOR: always
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
+jobs:
+  # Nothing is compiled here and no cache is restored: `cargo package --no-verify` reads
+  # the manifest and the sources only, so no build script runs.
+  prepare:
+    name: Prepare release
+    # A dispatch against a branch (e.g. main) must not publish or create a release.
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      on-main: ${{ steps.main.outputs.on_main }}
+      crate-sha256: ${{ steps.package.outputs.sha256 }}
+      crate-file: ${{ steps.package.outputs.file }}
+      toolchain: ${{ steps.package.outputs.toolchain }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # main, and the previous release tag and history for the summary
+          persist-credentials: false
+
+      - name: Check tag is on main
+        id: main
+        run: |
+          git fetch origin main
+          if git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "on_main=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Tag ${GITHUB_REF_NAME} is not on main — skipping publish."
+            echo "on_main=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install stable toolchain
+        if: steps.main.outputs.on_main == 'true'
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+
+      # The package of the root Cargo.toml, read through cargo as release-prep.yml reads it.
+      - name: Check tag matches the crate version
+        if: steps.main.outputs.on_main == 'true'
+        id: crate
+        run: |
+          MANIFEST="$(pwd -P)/Cargo.toml"
+          ROOT=$(cargo metadata --no-deps --format-version 1 |
+            jq -c --arg manifest "$MANIFEST" '[.packages[] | select(.manifest_path == $manifest)]')
+          if [ "$(jq length <<< "$ROOT")" != 1 ]; then
+            echo "::error::The root Cargo.toml is not a package (a virtual workspace?): this workflow publishes the package of the root manifest."
+            exit 1
+          fi
+          NAME=$(jq -r '.[0].name' <<< "$ROOT")
+          VERSION=$(jq -r '.[0].version' <<< "$ROOT")
+          if [ "v${VERSION}" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${VERSION}."
+            exit 1
+          fi
+          {
+            echo "name=${NAME}"
+            echo "version=${VERSION}"
+          } >> "$GITHUB_OUTPUT"
+
+      # cargo package drops [patch], so a crate built with one would not build from
+      # crates.io. Every tracked manifest is checked: a nested workspace (fuzz/, an
+      # example) has its own [patch]. ci.yml checks the root manifest on main.
+      - name: No [patch] in a release
+        if: steps.main.outputs.on_main == 'true'
+        run: |
+          mapfile -t MANIFESTS < <(git ls-files -- 'Cargo.toml' '*/Cargo.toml')
+          PATCHED=()
+          for manifest in "${MANIFESTS[@]}"; do
+            if grep -q '^\[patch' "$manifest"; then
+              PATCHED+=("$manifest")
+            fi
+          done
+          if [ "${#PATCHED[@]}" -gt 0 ]; then
+            echo "::error::${PATCHED[*]}: a [patch] section; remove it before release."
+            exit 1
+          fi
+
+      # The sha256 of this package is what the approver reviews and the caller attests.
+      # The package itself is not handed on: publish.yml packages again with the same
+      # Rust version (another cargo can write other bytes) and requires this sha256.
+      - name: Package crate
+        if: steps.main.outputs.on_main == 'true'
+        id: package
+        env:
+          NAME: ${{ steps.crate.outputs.name }}
+          VERSION: ${{ steps.crate.outputs.version }}
+        run: |
+          cargo package --locked --no-verify
+          FILE="${NAME}-${VERSION}.crate"
+          {
+            echo "file=${FILE}"
+            echo "sha256=$(sha256sum "target/package/${FILE}" | cut -d' ' -f1)"
+            echo "toolchain=$(rustc --version | cut -d' ' -f2)"
+          } >> "$GITHUB_OUTPUT"
+
+      # What is about to be released, shown on the run page while the publish job waits
+      # for approval in the `release` environment, with the sha256 that will be uploaded.
+      - name: Write release summary
+        if: steps.main.outputs.on_main == 'true'
+        env:
+          NAME: ${{ steps.crate.outputs.name }}
+          VERSION: ${{ steps.crate.outputs.version }}
+          CRATE_FILE: ${{ steps.package.outputs.file }}
+          CRATE_SHA256: ${{ steps.package.outputs.sha256 }}
+        run: |
+          # crates.io's data access policy requires an identifying User-Agent.
+          CRATES_IO_UA="${GITHUB_REPOSITORY} publish workflow (${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY})"
+          SHA=$(git rev-parse HEAD)
+          REPO_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+          # Baseline: the highest strict vX.Y.Z tag reachable from HEAD that sorts below
+          # this release. Pre-release or malformed tags (v1.2.3-rc.1, v1.2.3.4) are ignored.
+          PREV=$( { git tag --merged HEAD --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; \
+                    echo "$GITHUB_REF_NAME"; } \
+            | sort -uV | awk -v cur="$GITHUB_REF_NAME" '$0 == cur { print prev; exit } { prev = $0 }')
+          PREV_INFO=""
+          PREV_STATUS=""
+          if [ -n "$PREV" ]; then
+            PREV_INFO=$(git log -1 --format='%h, %cs' "$PREV")
+            PREV_STATUS=$(curl -sS -A "$CRATES_IO_UA" -o /dev/null -w '%{http_code}' \
+              "https://crates.io/api/v1/crates/$NAME/${PREV#v}" || echo 000)
+          fi
+          {
+            echo "## ${NAME} ${GITHUB_REF_NAME}"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Crate | \`${NAME}\` ${VERSION} |"
+            echo "| Commit | [\`${SHA:0:12}\`](${REPO_URL}/commit/${SHA}) |"
+            if [ -n "$PREV" ]; then
+              echo "| Since ${PREV} (${PREV_INFO}) | [compare](${REPO_URL}/compare/${PREV}...${GITHUB_REF_NAME}), $(git rev-list --count "${PREV}..HEAD") commits |"
+            else
+              echo "| Since | no previous release tag found |"
+            fi
+            echo "| Package | \`${CRATE_FILE}\` |"
+            echo "| sha256 | \`${CRATE_SHA256}\` |"
+            echo
+            if [ -n "$PREV" ] && [ "$PREV_STATUS" != 200 ]; then
+              echo "> [!CAUTION]"
+              echo "> Baseline ${PREV} is not a published version on crates.io (HTTP ${PREV_STATUS}). It may be a stray or failed release tag; compare against the last published version instead."
+              echo
+            fi
+            # Files that control what this pipeline runs or how the crate is built.
+            WATCHED=(.github .cargo rust-toolchain rust-toolchain.toml build.rs)
+            if [ -n "$PREV" ] && ! git diff --quiet "$PREV" HEAD -- "${WATCHED[@]}"; then
+              echo "> [!WARNING]"
+              echo "> Workflow, toolchain or build configuration changed since ${PREV}. These files control what runs in this release; review them in the compare diff."
+              echo
+              echo '```'
+              git diff --stat "$PREV" HEAD -- "${WATCHED[@]}"
+              echo '```'
+              echo
+            fi
+            if [ -n "$PREV" ] && ! git diff --quiet "$PREV" HEAD -- Cargo.toml Cargo.lock; then
+              echo "Manifest changes since ${PREV} (the version bump is expected; check for dependency changes):"
+              echo
+              echo '```'
+              git diff --stat "$PREV" HEAD -- Cargo.toml Cargo.lock
+              echo '```'
+              echo
+            fi
+            echo "Reproduce the package hash locally: \`git checkout ${GITHUB_REF_NAME} && cargo package --locked --no-verify && sha256sum target/package/${CRATE_FILE}\`"
+            echo
+            echo "_This summary is generated by the workflow being approved. It does not replace reviewing the compare diff._"
+            echo
+            echo "### Changelog"
+            echo
+            SECTION=$(awk -v hdr="## [${VERSION}]" 'index($0, hdr) == 1 { on = 1; next } on && /^## \[/ { exit } on { print }' CHANGELOG.md)
+            if [ -n "$(echo "$SECTION" | tr -d '[:space:]')" ]; then
+              echo "$SECTION"
+            else
+              echo "_No \`## [${VERSION}]\` section found in CHANGELOG.md._"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
