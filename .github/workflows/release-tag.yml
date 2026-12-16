@@ -223,9 +223,10 @@ jobs:
             fi
           fi
 
-      # An annotated tag on main, created through the API like the promote commit: with
-      # no tagger given, GitHub signs it. Main is already promoted here and no rule
-      # requires signed tags, so an unsigned tag is a warning, not a half-done release.
+      # An annotated tag on main, created through the API like the promote commit. GitHub
+      # signs commits made through the API but not tag objects (display-types v0.8.0's is
+      # unsigned), and no rule requires signed tags: the commit it points at, main's merge
+      # of the promote PR, is the signed one.
       - name: Create tag
         env:
           GH_TOKEN: ${{ github.token }}
@@ -239,15 +240,12 @@ jobs:
             exit 1
           fi
           MAIN_SHA=$(git rev-parse origin/main)
-          TAG=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags" \
+          TAG_SHA=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags" \
             -f tag="v${VERSION}" \
             -f message="Release v${VERSION}" \
             -f object="$MAIN_SHA" \
-            -f type=commit)
-          TAG_SHA=$(jq -r .sha <<< "$TAG")
-          if [ "$(jq -r .verification.verified <<< "$TAG")" != true ]; then
-            echo "::warning::The tag object for v${VERSION} is not signed (verification: $(jq -c .verification <<< "$TAG"))."
-          fi
+            -f type=commit \
+            --jq .sha)
           gh api "repos/${GITHUB_REPOSITORY}/git/refs" \
             -f ref="refs/tags/v${VERSION}" -f sha="$TAG_SHA" --silent
 
