@@ -141,21 +141,26 @@ jobs:
 
       # cargo package drops [patch], so a crate built with one would not build from
       # crates.io. Every tracked manifest is checked: a nested workspace (fuzz/, an
-      # example) has its own [patch]. ci.yml checks the root manifest on main.
+      # example) has its own [patch]. ci.yml checks the root manifest on main. The
+      # manifests are parsed, since TOML has several spellings of the same table.
       - name: No [patch] in a release
         if: steps.main.outputs.on_main == 'true'
         run: |
-          mapfile -t MANIFESTS < <(git ls-files -- 'Cargo.toml' '*/Cargo.toml')
-          PATCHED=()
-          for manifest in "${MANIFESTS[@]}"; do
-            if grep -q '^\[patch' "$manifest"; then
-              PATCHED+=("$manifest")
-            fi
-          done
-          if [ "${#PATCHED[@]}" -gt 0 ]; then
-            echo "::error::${PATCHED[*]}: a [patch] section; remove it before release."
-            exit 1
-          fi
+          python3 -I - <<'PYTHON'
+          import subprocess, sys, tomllib
+
+          tracked = subprocess.run(
+              ["git", "ls-files", "-z", "--", "Cargo.toml", "*/Cargo.toml"],
+              check=True, capture_output=True, text=True,
+          ).stdout.split("\0")
+          patched = []
+          for path in filter(None, tracked):
+              with open(path, "rb") as manifest:
+                  if "patch" in tomllib.load(manifest):
+                      patched.append(path)
+          if patched:
+              sys.exit(f"::error::{' '.join(patched)}: a [patch] section; remove it before release.")
+          PYTHON
 
       # The sha256 of this package is what the approver reviews and the caller attests.
       # The package itself is not handed on: publish.yml packages again with the same
@@ -199,7 +204,7 @@ jobs:
           if [ -n "$PREV" ]; then
             PREV_INFO=$(git log -1 --format='%h, %cs' "$PREV")
             PREV_STATUS=$(curl -sS -A "$CRATES_IO_UA" -o /dev/null -w '%{http_code}' \
-              "https://crates.io/api/v1/crates/$NAME/${PREV#v}" || echo 000)
+              "https://crates.io/api/v1/crates/$NAME/${PREV#v}" || true)
           fi
           {
             echo "## ${NAME} ${GITHUB_REF_NAME}"
