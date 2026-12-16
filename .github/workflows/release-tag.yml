@@ -213,7 +213,15 @@ jobs:
             echo "::error::Could not merge $PR_URL into main — not tagging."
             exit 1
           fi
-          # The repositories delete a PR's branch once it merges: release-promote/vX is gone.
+          # The repositories' automatic deletion of a merged PR's branch does not act on a
+          # merge made with the workflow's token (display-types v0.8.0 kept its
+          # release-promote branch), so delete it here, if it is still there. Main is
+          # promoted by now: a branch left behind is a warning, not a release left untagged.
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${BRANCH}" --silent 2> /dev/null; then
+            if ! gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/${BRANCH}" --silent; then
+              echo "::warning::Could not delete ${BRANCH}; delete it by hand."
+            fi
+          fi
 
       # An annotated tag on main, created through the API like the promote commit: with
       # no tagger given, GitHub signs it. Main is already promoted here and no rule

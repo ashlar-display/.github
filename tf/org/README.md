@@ -119,9 +119,10 @@ Set by hand, and checked by the settings check (`settings.tf`, `settings.sh`):
   latest release (newest version not yanked) published through trusted publishing from
   its own repository. The publisher configuration itself needs a crates.io token to
   read; with "trusted publishing only" on, a release cannot be published without one.
-  A crate's first version is published with a token (`crate-standards.md`), so a first
-  and only version without trusted publishing passes; a crate not on crates.io yet is
-  reported until its first release.
+  A crate's first version is published with a token, as trusted publishing can only be
+  set up for a crate that exists on crates.io, so a first and only version without
+  trusted publishing passes; a crate not on crates.io yet is reported until its first
+  release.
 - **Listings**: every crate linked (`](https://github.com/ashlar-display/<name>)`) on the
   pages in `settings_check`'s `listings`: the organization profile
   (`.github/profile/README.md`) and the website's crate page
