@@ -1,9 +1,9 @@
 # Shared first stage of publishing a crate release, run on a release tag: checks the tag is
-# on main and matches the crate's version, refuses a [patch], packages the crate, and
-# writes the release summary the approver of the `release` environment reviews. The
-# crate's publish.yml then runs its own CI, attests the package's sha256 (the crate's
-# repository stays the attestation's signer), and calls publish.yml here, which packages
-# the crate again and uploads it only if the sha256 is the reviewed one. The caller:
+# on main and matches the crate's version, refuses a [patch] or a git dependency, packages
+# the crate, and writes the release summary the approver of the `release` environment
+# reviews. The crate's publish.yml then runs its own CI, attests the package's sha256 (the
+# crate's repository stays the attestation's signer), and calls publish.yml here, which
+# packages the crate again and uploads it only if the sha256 is the reviewed one. The caller:
 #
 #   on:
 #     push:
@@ -161,6 +161,22 @@ jobs:
           if patched:
               sys.exit(f"::error::{' '.join(patched)}: a [patch] section; remove it before release.")
           PYTHON
+
+      # cargo package drops the `git` of a dependency that also has a version, so the crate
+      # would resolve that version from crates.io while CI built and tested the git one.
+      # Dev-dependencies are not part of what a user builds.
+      - name: No git dependencies in a release
+        if: steps.main.outputs.on_main == 'true'
+        run: |
+          MANIFEST="$(pwd -P)/Cargo.toml"
+          FROM_GIT=$(cargo metadata --no-deps --format-version 1 |
+            jq -r --arg manifest "$MANIFEST" '[.packages[] | select(.manifest_path == $manifest)
+              | .dependencies[] | select(.kind != "dev" and ((.source // "") | startswith("git+")))
+              | .name] | unique | join(" ")')
+          if [ -n "$FROM_GIT" ]; then
+            echo "::error::Cargo.toml takes ${FROM_GIT} from git; use a crates.io version before release."
+            exit 1
+          fi
 
       # The sha256 of this package is what the approver reviews and the caller attests.
       # The package itself is not handed on: publish.yml packages again with the same
