@@ -1,0 +1,227 @@
+# Shared last stage of publishing a crate release: uploads the crate to crates.io and
+# creates the GitHub release with the attested .crate. Called by the crate's publish.yml
+# after publish-prepare.yml, the crate's CI and its attestation of the package's sha256;
+# see publish-prepare.yml for the whole caller.
+#
+# crates.io's trusted publishing matches the workflow file of the run's `workflow_ref`
+# claim, the caller's (the crate's publish.yml), and the `release` environment set here
+# resolves in the crate's repository. The caller grants `id-token: write` and
+# `contents: write`, and passes CRATES_IO_FIRST_PUBLISH_TOKEN by name: a secret of the
+# environment reaches a reusable workflow only when the caller passes it.
+name: Publish
+
+on:
+  workflow_call:
+    inputs:
+      crate-sha256:
+        description: The sha256 of the .crate the release summary showed (publish-prepare.yml's output)
+        required: true
+        type: string
+      toolchain:
+        description: The Rust version that packaged the .crate (publish-prepare.yml's output)
+        required: true
+        type: string
+    secrets:
+      CRATES_IO_FIRST_PUBLISH_TOKEN:
+        description: >-
+          For a crate's first publish only, before trusted publishing can be configured: a
+          crates.io token scoped to publish-new for this crate, as a `release` environment secret
+        required: false
+
+env:
+  CARGO_TERM_COLOR: always
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
+jobs:
+  # Runs in the `release` environment (deployable only from v* tags), which crates.io
+  # trusted publishing is bound to. Nothing is compiled here and no cache is restored,
+  # so no third-party build code runs while the OIDC / crates.io token is available.
+  publish:
+    name: Publish to crates.io
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      id-token: write # OIDC: crates.io trusted publishing
+      contents: write # the GitHub release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The version publish-prepare.yml packaged with.
+      - name: Install the toolchain that packaged the crate
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ inputs.toolchain }}
+
+      # The package of the root Cargo.toml, as publish-prepare.yml read it.
+      - name: Read the crate
+        id: crate
+        run: |
+          MANIFEST="$(pwd -P)/Cargo.toml"
+          ROOT=$(cargo metadata --no-deps --format-version 1 |
+            jq -c --arg manifest "$MANIFEST" '[.packages[] | select(.manifest_path == $manifest)]')
+          if [ "$(jq length <<< "$ROOT")" != 1 ]; then
+            echo "::error::The root Cargo.toml is not a package (a virtual workspace?)."
+            exit 1
+          fi
+          {
+            echo "name=$(jq -r '.[0].name' <<< "$ROOT")"
+            echo "version=$(jq -r '.[0].version' <<< "$ROOT")"
+            # crates.io's data access policy requires an identifying User-Agent and
+            # answers curl's default one with 403.
+            echo "ua=${GITHUB_REPOSITORY} publish workflow (${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY})"
+          } >> "$GITHUB_OUTPUT"
+
+      # The approver reviewed, and the caller attested, the sha256 of the release
+      # summary. Refuse to publish anything else: this package is what `cargo publish`
+      # builds again below, with the same cargo from the same checkout.
+      - name: Check package matches the release summary
+        env:
+          NAME: ${{ steps.crate.outputs.name }}
+          VERSION: ${{ steps.crate.outputs.version }}
+          REVIEWED_SHA256: ${{ inputs.crate-sha256 }}
+        run: |
+          cargo package --locked --no-verify
+          mkdir -p "$RUNNER_TEMP/dist"
+          cp "target/package/${NAME}-${VERSION}.crate" "$RUNNER_TEMP/dist/"
+          ACTUAL=$(sha256sum "$RUNNER_TEMP"/dist/*.crate | cut -d' ' -f1)
+          if [ "$ACTUAL" != "$REVIEWED_SHA256" ]; then
+            echo "::error::Package sha256 $ACTUAL does not match the reviewed summary (${REVIEWED_SHA256:-missing})."
+            exit 1
+          fi
+          echo "Package matches the reviewed summary: $ACTUAL"
+
+      - name: Check whether this version is already on crates.io
+        id: existing
+        env:
+          NAME: ${{ steps.crate.outputs.name }}
+          VERSION: ${{ steps.crate.outputs.version }}
+          CRATES_IO_UA: ${{ steps.crate.outputs.ua }}
+        run: |
+          STATUS=$(curl -sS -A "$CRATES_IO_UA" -o /dev/null -w "%{http_code}" \
+            "https://crates.io/api/v1/crates/$NAME/$VERSION")
+          case "$STATUS" in
+            200 )
+              echo "$NAME $VERSION is already on crates.io — skipping upload."
+              echo "published=true" >> "$GITHUB_OUTPUT" ;;
+            404 )
+              echo "published=false" >> "$GITHUB_OUTPUT" ;;
+            * )
+              echo "::error::Unexpected HTTP $STATUS from crates.io while checking $NAME $VERSION."
+              exit 1 ;;
+          esac
+
+      # Trusted publishing can only be configured for a crate already on crates.io,
+      # so the crate's first publish uses CRATES_IO_FIRST_PUBLISH_TOKEN instead: a
+      # `release` environment secret holding a crates.io token scoped to publish-new
+      # for this crate, with a short expiry. Revoke it and delete the secret once the
+      # crate is published; every later release uses trusted publishing.
+      - name: Check whether the crate is on crates.io
+        if: steps.existing.outputs.published != 'true'
+        id: first
+        env:
+          NAME: ${{ steps.crate.outputs.name }}
+          CRATES_IO_UA: ${{ steps.crate.outputs.ua }}
+        run: |
+          STATUS=$(curl -sS -A "$CRATES_IO_UA" -o /dev/null -w "%{http_code}" \
+            "https://crates.io/api/v1/crates/$NAME")
+          case "$STATUS" in
+            200 ) echo "first=false" >> "$GITHUB_OUTPUT" ;;
+            404 )
+              echo "$NAME is not on crates.io yet — first publish, with the first-publish token."
+              echo "first=true" >> "$GITHUB_OUTPUT" ;;
+            * )
+              echo "::error::Unexpected HTTP $STATUS from crates.io while checking $NAME."
+              exit 1 ;;
+          esac
+
+      # Short-lived token via crates.io trusted publishing (OIDC); revoked
+      # automatically when the job ends.
+      - name: Authenticate with crates.io
+        if: steps.existing.outputs.published != 'true' && steps.first.outputs.first != 'true'
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
+      - name: Publish to crates.io
+        if: steps.existing.outputs.published != 'true'
+        env:
+          FIRST: ${{ steps.first.outputs.first }}
+          OIDC_TOKEN: ${{ steps.auth.outputs.token }}
+          FIRST_PUBLISH_TOKEN: ${{ secrets.CRATES_IO_FIRST_PUBLISH_TOKEN }}
+        run: |
+          if [ "$FIRST" = true ]; then
+            if [ -z "$FIRST_PUBLISH_TOKEN" ]; then
+              echo "::error::First publish, but no CRATES_IO_FIRST_PUBLISH_TOKEN: add it to the release environment and pass it from the crate's publish.yml."
+              exit 1
+            fi
+            CARGO_REGISTRY_TOKEN="$FIRST_PUBLISH_TOKEN"
+          else
+            CARGO_REGISTRY_TOKEN="$OIDC_TOKEN"
+          fi
+          export CARGO_REGISTRY_TOKEN
+          cargo publish --locked --no-verify # the crate's CI ran in the caller
+
+      # Fail loudly if what crates.io serves is not byte-identical to the attested
+      # copy (e.g. a version uploaded outside CI).
+      - name: Verify crates.io checksum matches the attested package
+        env:
+          NAME: ${{ steps.crate.outputs.name }}
+          VERSION: ${{ steps.crate.outputs.version }}
+          CRATES_IO_UA: ${{ steps.crate.outputs.ua }}
+        run: |
+          LOCAL=$(sha256sum "$RUNNER_TEMP"/dist/*.crate | cut -d' ' -f1)
+          REMOTE=$(curl -fsS -A "$CRATES_IO_UA" "https://crates.io/api/v1/crates/$NAME/$VERSION" \
+            | jq -er '.version.checksum')
+          echo "attested: $LOCAL"
+          echo "crates.io: $REMOTE"
+          if [ "$LOCAL" != "$REMOTE" ]; then
+            echo "::error::crates.io checksum for $NAME $VERSION does not match the attested package."
+            exit 1
+          fi
+
+      # Attach the attested .crate to a GitHub release so users can download and verify
+      # it independently of crates.io. The crate's repository signed the attestation.
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ steps.crate.outputs.name }}
+          VERSION: ${{ steps.crate.outputs.version }}
+        run: |
+          TAG="$GITHUB_REF_NAME"
+          CRATE_FILE=$(ls "$RUNNER_TEMP"/dist/*.crate)
+          CRATE_BASENAME=$(basename "$CRATE_FILE")
+          NOTES="$RUNNER_TEMP/release-notes.md"
+
+          cat > "$NOTES" <<NOTES
+          ## Provenance verification
+
+          The \`.crate\` package below was built and attested with
+          [SLSA Build Level 2](https://slsa.dev) provenance during this
+          GitHub Actions run.  Verify with the
+          [GitHub CLI](https://cli.github.com/):
+
+          \`\`\`sh
+          gh attestation verify ${CRATE_BASENAME} --repo ${GITHUB_REPOSITORY}
+          \`\`\`
+
+          The same package is published to
+          [crates.io/crates/${NAME}/${VERSION}](https://crates.io/crates/${NAME}/${VERSION}).
+          NOTES
+
+          # Re-runs after a partial failure: keep an existing release and only make
+          # sure the attested package is attached.
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "Release $TAG already exists — uploading the attested package to it."
+            gh release upload "$TAG" "$CRATE_FILE" --clobber
+          else
+            gh release create "$TAG" \
+              --title "$TAG" \
+              --notes-file "$NOTES" \
+              "$CRATE_FILE"
+          fi
