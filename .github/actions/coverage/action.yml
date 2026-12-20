@@ -11,6 +11,9 @@
 #     pull_request:
 #       branches: [develop]
 #   permissions: {}
+#   env:
+#     CARGO_TERM_COLOR: always
+#     FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 #   jobs:
 #     coverage:
 #       name: Coverage
@@ -21,13 +24,16 @@
 #       steps:
 #         - uses: actions/checkout@<commit> # vX.Y.Z
 #           with:
-#             persist-credentials: true # the ratchet branch is pushed with them
+#             persist-credentials: false # create-pull-request authenticates with its own token
 #         - uses: ashlar-display/.github/.github/actions/coverage@<commit> # vX.Y.Z
 #           with:
 #             features: |       # one extra measured run per line, as `--features <line>`
 #               serde
 #
-# The ratchet commit is made through the API, so GitHub signs it as github-actions[bot].
+# The ratchet branch and commit are made through the GitHub API (`sign-commits: true`), so
+# GitHub signs the commit as github-actions[bot] and no git credentials are needed in the
+# checkout: with none persisted, the crate's build scripts and proc macros, which run
+# during the measurement, find no token in `.git/config`.
 name: Coverage steps
 description: Measure coverage against the tracked baseline and propose raising it
 
