@@ -1,0 +1,140 @@
+# Shared steps of a crate's coverage job: measures line coverage with cargo-llvm-cov,
+# fails when it falls more than 0.1 percentage points below `.coverage-baseline`, and on a
+# push opens a pull request raising the baseline when coverage improved. The crate's own
+# coverage.yml keeps the job, so its check stays named `Coverage` (the ruleset requires
+# that name; a reusable workflow's check is named `<caller job> / <called job>`), and its
+# permissions stay in view; the steps run in the crate's job:
+#
+#   on:
+#     push:
+#       branches: [main, develop]
+#     pull_request:
+#       branches: [develop]
+#   permissions: {}
+#   jobs:
+#     coverage:
+#       name: Coverage
+#       runs-on: ubuntu-latest
+#       permissions:
+#         contents: write # the ratchet branch
+#         pull-requests: write # the ratchet PR
+#       steps:
+#         - uses: actions/checkout@<commit> # vX.Y.Z
+#           with:
+#             persist-credentials: true # the ratchet branch is pushed with them
+#         - uses: ashlar-display/.github/.github/actions/coverage@<commit> # vX.Y.Z
+#           with:
+#             features: |       # one extra measured run per line, as `--features <line>`
+#               serde
+#
+# The ratchet commit is made through the API, so GitHub signs it as github-actions[bot].
+name: Coverage steps
+description: Measure coverage against the tracked baseline and propose raising it
+
+inputs:
+  default-run:
+    description: Measure the crate with its default features
+    required: false
+    default: "true"
+  features:
+    description: >-
+      Feature sets measured in runs of their own, one per line, each passed as
+      `--features <line>`; the runs are merged into one report. For code that only compiles
+      with a feature.
+    required: false
+    default: ""
+  ignore-filename-regex:
+    description: Files left out of the report (cargo llvm-cov --ignore-filename-regex), e.g. unit-test files
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Install stable toolchain
+      id: toolchain
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+      with:
+        toolchain: stable
+        components: llvm-tools-preview
+
+    - name: Install cargo-llvm-cov
+      uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      with:
+        tool: cargo-llvm-cov
+
+    - name: Cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          target
+        # The Rust version is in the key: a cache restored from another version holds
+        # instrumented binaries that `cargo llvm-cov clean --workspace` leaves behind, and
+        # the report would count their lines as uncovered.
+        key: ${{ runner.os }}-coverage-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('**/Cargo.lock') }}
+        restore-keys: ${{ runner.os }}-coverage-${{ steps.toolchain.outputs.cachekey }}-
+
+    - name: Measure coverage
+      id: measure
+      shell: bash --noprofile --norc -euo pipefail {0}
+      env:
+        DEFAULT_RUN: ${{ inputs.default-run }}
+        FEATURES: ${{ inputs.features }}
+        IGNORE_FILENAME_REGEX: ${{ inputs.ignore-filename-regex }}
+      run: |
+        cargo llvm-cov clean --workspace
+        if [ "$DEFAULT_RUN" = true ]; then
+          cargo llvm-cov --no-report --locked
+        fi
+        while IFS= read -r set; do
+          [ -n "$set" ] || continue
+          cargo llvm-cov --no-report --locked --features "$set"
+        done <<< "$FEATURES"
+        REPORT=(cargo llvm-cov report --json --summary-only)
+        if [ -n "$IGNORE_FILENAME_REGEX" ]; then
+          REPORT+=(--ignore-filename-regex "$IGNORE_FILENAME_REGEX")
+        fi
+        LINES=$("${REPORT[@]}" \
+          | python3 -c "import sys,json; d=json.load(sys.stdin); print(round(d['data'][0]['totals']['lines']['percent'], 2))")
+        echo "coverage=${LINES}" >> "$GITHUB_OUTPUT"
+
+    - name: Check coverage
+      shell: bash --noprofile --norc -euo pipefail {0}
+      env:
+        COVERAGE: ${{ steps.measure.outputs.coverage }}
+      run: |
+        BASELINE=$(cat .coverage-baseline)
+        echo "Coverage: ${COVERAGE}%  Baseline: ${BASELINE}%"
+        python3 -c "import sys; sys.exit(0 if float('${COVERAGE}') >= float('${BASELINE}') - 0.1 else 1)" \
+          || { echo "::error::Coverage dropped below the baseline"; exit 1; }
+
+    - name: Update baseline if improved
+      if: github.event_name == 'push'
+      shell: bash --noprofile --norc -euo pipefail {0}
+      env:
+        COVERAGE: ${{ steps.measure.outputs.coverage }}
+      run: |
+        BASELINE=$(cat .coverage-baseline)
+        if awk "BEGIN { exit !(${COVERAGE} > ${BASELINE}) }"; then
+          LC_NUMERIC=C printf '%.2f\n' "${COVERAGE}" > .coverage-baseline
+          echo "Baseline updated: ${BASELINE} -> ${COVERAGE}"
+        else
+          echo "No update needed (${COVERAGE} <= ${BASELINE})"
+        fi
+
+    - name: Open PR if baseline changed
+      if: github.event_name == 'push'
+      uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
+      with:
+        token: ${{ github.token }}
+        sign-commits: true
+        branch: ci/coverage-ratchet
+        commit-message: "ci: ratchet coverage baseline to ${{ steps.measure.outputs.coverage }}%"
+        title: "ci: ratchet coverage baseline to ${{ steps.measure.outputs.coverage }}%"
+        body: |
+          Coverage improved to `${{ steps.measure.outputs.coverage }}%`. Updated `.coverage-baseline`.
+
+          *Opened automatically by the coverage CI job.*
+        add-paths: .coverage-baseline
