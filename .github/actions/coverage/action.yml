@@ -84,14 +84,27 @@ runs:
         FEATURES: ${{ inputs.features }}
         IGNORE_FILENAME_REGEX: ${{ inputs.ignore-filename-regex }}
       run: |
+        case "$DEFAULT_RUN" in
+          true | false) ;;
+          *)
+            echo "::error::default-run must be true or false, not '${DEFAULT_RUN}'."
+            exit 1 ;;
+        esac
         cargo llvm-cov clean --workspace
+        RUNS=0
         if [ "$DEFAULT_RUN" = true ]; then
           cargo llvm-cov --no-report --locked
+          RUNS=$((RUNS + 1))
         fi
         while IFS= read -r set; do
           [ -n "$set" ] || continue
           cargo llvm-cov --no-report --locked --features "$set"
+          RUNS=$((RUNS + 1))
         done <<< "$FEATURES"
+        if [ "$RUNS" -eq 0 ]; then
+          echo "::error::Nothing to measure: default-run is false and features is empty."
+          exit 1
+        fi
         REPORT=(cargo llvm-cov report --json --summary-only)
         if [ -n "$IGNORE_FILENAME_REGEX" ]; then
           REPORT+=(--ignore-filename-regex "$IGNORE_FILENAME_REGEX")
@@ -105,10 +118,28 @@ runs:
       env:
         COVERAGE: ${{ steps.measure.outputs.coverage }}
       run: |
-        BASELINE=$(cat .coverage-baseline)
-        echo "Coverage: ${COVERAGE}%  Baseline: ${BASELINE}%"
-        python3 -c "import sys; sys.exit(0 if float('${COVERAGE}') >= float('${BASELINE}') - 0.1 else 1)" \
-          || { echo "::error::Coverage dropped below the baseline"; exit 1; }
+        python3 -I - "$COVERAGE" .coverage-baseline <<'PYTHON'
+        import sys
+        from decimal import Decimal, InvalidOperation
+
+        # Percentage points below the baseline that still pass. Decimal, not float: with
+        # floats a drop of exactly 0.10 fails for some baselines (97.60 - 0.1 rounds up).
+        TOLERANCE = Decimal("0.1")
+
+        try:
+            coverage = Decimal(sys.argv[1])
+            with open(sys.argv[2]) as baseline_file:
+                baseline = Decimal(baseline_file.read().strip())
+        except OSError as err:
+            sys.exit(f"::error::Cannot read the baseline: {err}")
+        except InvalidOperation:
+            sys.exit(f"::error::Coverage {sys.argv[1]!r} or the baseline in {sys.argv[2]} is not a number")
+        if not (coverage.is_finite() and baseline.is_finite()):
+            sys.exit(f"::error::Coverage {coverage} or baseline {baseline} is not a finite number")
+        print(f"Coverage: {coverage}%  Baseline: {baseline}%")
+        if coverage < baseline - TOLERANCE:
+            sys.exit("::error::Coverage dropped below the baseline")
+        PYTHON
 
     - name: Update baseline if improved
       if: github.event_name == 'push'
@@ -116,13 +147,20 @@ runs:
       env:
         COVERAGE: ${{ steps.measure.outputs.coverage }}
       run: |
-        BASELINE=$(cat .coverage-baseline)
-        if awk "BEGIN { exit !(${COVERAGE} > ${BASELINE}) }"; then
-          LC_NUMERIC=C printf '%.2f\n' "${COVERAGE}" > .coverage-baseline
-          echo "Baseline updated: ${BASELINE} -> ${COVERAGE}"
-        else
-          echo "No update needed (${COVERAGE} <= ${BASELINE})"
-        fi
+        python3 -I - "$COVERAGE" .coverage-baseline <<'PYTHON'
+        import sys
+        from decimal import Decimal
+
+        coverage = Decimal(sys.argv[1])
+        with open(sys.argv[2]) as baseline_file:
+            baseline = Decimal(baseline_file.read().strip())
+        if coverage > baseline:
+            with open(sys.argv[2], "w") as baseline_file:
+                baseline_file.write(f"{coverage:.2f}\n")
+            print(f"Baseline updated: {baseline} -> {coverage}")
+        else:
+            print(f"No update needed ({coverage} <= {baseline})")
+        PYTHON
 
     - name: Open PR if baseline changed
       if: github.event_name == 'push'
