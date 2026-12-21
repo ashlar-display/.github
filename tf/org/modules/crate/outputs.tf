@@ -3,6 +3,11 @@ output "merge_settings" {
   value       = module.repository.merge_settings
 }
 
+output "required_checks" {
+  description = "The checks the \"Develop CI\" ruleset requires, for the settings check: a crate with a Coverage check has a coverage workflow."
+  value       = var.required_checks
+}
+
 output "rulesets" {
   # Set by hand and only checked: the provider's schema has no unattributed-changes flag.
   description = "Each ruleset's expected bypass actor count and, where it has a pull request rule, its extra approval for unattributed changes, for the settings check."

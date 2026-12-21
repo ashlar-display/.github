@@ -6,8 +6,8 @@
 # resource sets: private vulnerability reporting, the pull request rule's extra approval
 # for unattributed changes, each crate's trusted publishing on crates.io, each crate's
 # listing on the website and in the organization profile, and the files each repository
-# relies on (version updates are a file, not a setting; the crates' release workflows
-# call the shared ones in this repository).
+# relies on (version updates are a file, not a setting; the crates' release, coverage and
+# fuzz workflows call the shared ones in this repository).
 #
 # The query runs outside OpenTofu on purpose: an http data source would keep its request
 # headers, the token among them, in the state.
@@ -17,20 +17,51 @@
 locals {
   # Files a repository must have, read from `ref` (null: the default branch). With a
   # `pattern` (an extended regular expression), a line of the file must match it; `requires`
-  # says in words what that means, for the report. Workflow files stay in the repositories,
-  # not in OpenTofu: a provider commit would pass the pull request rule and revert
-  # Dependabot's pin updates.
+  # says in words what that means, for the report. `for` says which repositories need the
+  # file: "all", "crates", "coverage" (crates the "Develop CI" ruleset requires a Coverage
+  # check of) or "fuzz" (crates marked `fuzz` in repositories.tf). Workflow files stay in
+  # the repositories, not in OpenTofu: a provider commit would pass the pull request rule
+  # and revert Dependabot's pin updates.
   expected_files = [
     # Dependabot reads its configuration from the default branch.
-    { path = ".github/dependabot.yml", ref = null, pattern = null, requires = null, crates_only = false },
-    # Release Prep runs from develop, so that is where a crate starts calling the shared
-    # workflow; pinned by commit, as every `uses:`.
+    { path = ".github/dependabot.yml", ref = null, pattern = null, requires = null, for = "all" },
+    # The workflows run from develop, so that is where a crate starts calling the shared
+    # ones; pinned by commit, as every `uses:`. Publish is checked by its last call, the
+    # shared publish workflow, which holds the credentials.
     {
-      path        = ".github/workflows/release-prep.yml"
-      ref         = "develop"
-      pattern     = "uses: ashlar-display/\\.github/\\.github/workflows/release-prep\\.yml@[0-9a-f]{40}"
-      requires    = "call ashlar-display/.github's release-prep.yml, pinned by commit"
-      crates_only = true
+      path     = ".github/workflows/release-prep.yml"
+      ref      = "develop"
+      pattern  = "uses: ashlar-display/\\.github/\\.github/workflows/release-prep\\.yml@[0-9a-f]{40}"
+      requires = "call ashlar-display/.github's release-prep.yml, pinned by commit"
+      for      = "crates"
+    },
+    {
+      path     = ".github/workflows/release-tag.yml"
+      ref      = "develop"
+      pattern  = "uses: ashlar-display/\\.github/\\.github/workflows/release-tag\\.yml@[0-9a-f]{40}"
+      requires = "call ashlar-display/.github's release-tag.yml, pinned by commit"
+      for      = "crates"
+    },
+    {
+      path     = ".github/workflows/publish.yml"
+      ref      = "develop"
+      pattern  = "uses: ashlar-display/\\.github/\\.github/workflows/publish\\.yml@[0-9a-f]{40}"
+      requires = "call ashlar-display/.github's publish.yml, pinned by commit"
+      for      = "crates"
+    },
+    {
+      path     = ".github/workflows/coverage.yml"
+      ref      = "develop"
+      pattern  = "uses: ashlar-display/\\.github/\\.github/actions/coverage@[0-9a-f]{40}"
+      requires = "use ashlar-display/.github's coverage action, pinned by commit"
+      for      = "coverage"
+    },
+    {
+      path     = ".github/workflows/fuzz.yml"
+      ref      = "develop"
+      pattern  = "uses: ashlar-display/\\.github/\\.github/workflows/fuzz\\.yml@[0-9a-f]{40}"
+      requires = "call ashlar-display/.github's fuzz.yml, pinned by commit"
+      for      = "fuzz"
     },
   ]
 }
@@ -61,7 +92,11 @@ output "settings_check" {
         # Files, not settings: no resource sets them.
         files = {
           for f in local.expected_files : f.path => { ref = f.ref, pattern = f.pattern, requires = f.requires }
-          if !f.crates_only || contains(keys(module.crate), name)
+          if f.for == "all" || (contains(keys(module.crate), name) && (
+            f.for == "crates"
+            || (f.for == "coverage" && contains(try(module.crate[name].required_checks, []), "Coverage"))
+            || (f.for == "fuzz" && try(local.repositories[name].fuzz, false))
+          ))
         }
       }
     }
