@@ -34,10 +34,30 @@
           "pattern": null,
           "requires": null
         },
+        ".github/workflows/coverage.yml": {
+          "ref": "develop",
+          "pattern": "uses: ashlar-display/\\.github/\\.github/actions/coverage@[0-9a-f]{40}",
+          "requires": "use ashlar-display/.github's coverage action, pinned by commit"
+        },
+        ".github/workflows/fuzz.yml": {
+          "ref": "develop",
+          "pattern": "uses: ashlar-display/\\.github/\\.github/workflows/fuzz\\.yml@[0-9a-f]{40}",
+          "requires": "call ashlar-display/.github's fuzz.yml, pinned by commit"
+        },
+        ".github/workflows/publish.yml": {
+          "ref": "develop",
+          "pattern": "uses: ashlar-display/\\.github/\\.github/workflows/publish\\.yml@[0-9a-f]{40}",
+          "requires": "call ashlar-display/.github's publish.yml, pinned by commit"
+        },
         ".github/workflows/release-prep.yml": {
           "ref": "develop",
           "pattern": "uses: ashlar-display/\\.github/\\.github/workflows/release-prep\\.yml@[0-9a-f]{40}",
           "requires": "call ashlar-display/.github's release-prep.yml, pinned by commit"
+        },
+        ".github/workflows/release-tag.yml": {
+          "ref": "develop",
+          "pattern": "uses: ashlar-display/\\.github/\\.github/workflows/release-tag\\.yml@[0-9a-f]{40}",
+          "requires": "call ashlar-display/.github's release-tag.yml, pinned by commit"
         }
       }
     },
@@ -63,10 +83,30 @@
           "pattern": null,
           "requires": null
         },
+        ".github/workflows/coverage.yml": {
+          "ref": "develop",
+          "pattern": "uses: ashlar-display/\\.github/\\.github/actions/coverage@[0-9a-f]{40}",
+          "requires": "use ashlar-display/.github's coverage action, pinned by commit"
+        },
+        ".github/workflows/fuzz.yml": {
+          "ref": "develop",
+          "pattern": "uses: ashlar-display/\\.github/\\.github/workflows/fuzz\\.yml@[0-9a-f]{40}",
+          "requires": "call ashlar-display/.github's fuzz.yml, pinned by commit"
+        },
+        ".github/workflows/publish.yml": {
+          "ref": "develop",
+          "pattern": "uses: ashlar-display/\\.github/\\.github/workflows/publish\\.yml@[0-9a-f]{40}",
+          "requires": "call ashlar-display/.github's publish.yml, pinned by commit"
+        },
         ".github/workflows/release-prep.yml": {
           "ref": "develop",
           "pattern": "uses: ashlar-display/\\.github/\\.github/workflows/release-prep\\.yml@[0-9a-f]{40}",
           "requires": "call ashlar-display/.github's release-prep.yml, pinned by commit"
+        },
+        ".github/workflows/release-tag.yml": {
+          "ref": "develop",
+          "pattern": "uses: ashlar-display/\\.github/\\.github/workflows/release-tag\\.yml@[0-9a-f]{40}",
+          "requires": "call ashlar-display/.github's release-tag.yml, pinned by commit"
         }
       }
     }

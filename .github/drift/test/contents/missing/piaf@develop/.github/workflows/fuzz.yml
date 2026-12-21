@@ -1,0 +1,8 @@
+name: Fuzz
+
+on:
+  workflow_dispatch:
+
+jobs:
+  fuzz:
+    uses: ashlar-display/.github/.github/workflows/fuzz.yml@38b97ad99473ef2ab736e3f250354449cbbe0698 # v1.3.0

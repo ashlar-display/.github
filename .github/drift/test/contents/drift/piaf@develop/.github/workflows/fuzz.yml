@@ -1,0 +1,8 @@
+name: Fuzz
+
+on:
+  workflow_dispatch:
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
