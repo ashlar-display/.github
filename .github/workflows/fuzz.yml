@@ -169,11 +169,12 @@ jobs:
               shutil.copytree(source, destination)
           EOF
 
-      # One createCommitOnBranch request carries every file and GitHub signs the commit.
+      # A createCommitOnBranch request carries many files and GitHub signs the commit.
       # (create-pull-request signs by uploading each file with a request of its own, more
-      # than the token's hourly limit for a corpus.) The commit is made on a temporary
-      # branch and ci/fuzz-corpus then moved to it: resetting ci/fuzz-corpus itself would
-      # close its open pull request.
+      # than the token's hourly limit for a corpus.) One request for a whole corpus fails on
+      # GitHub's side (10,000 files did), so the changes go in batches, a commit each. They
+      # are made on a temporary branch and ci/fuzz-corpus then moved to the last: it never
+      # holds part of a corpus, and resetting it would close its open pull request.
       - name: Commit the corpus and open the PR
         env:
           GH_TOKEN: ${{ github.token }}
@@ -183,6 +184,7 @@ jobs:
           import base64, json, os, subprocess, sys
 
           TITLE = "ci: update fuzz corpus after deep run"
+          BATCH = 500  # files added, changed or removed in one commit
           repository = os.environ["GITHUB_REPOSITORY"]
           base_branch = os.environ["GITHUB_REF_NAME"]
           targets = json.loads(os.environ["TARGETS"])
@@ -229,21 +231,29 @@ jobs:
           base = run("git", "rev-parse", "HEAD").strip()
           refs = f"repos/{repository}/git/refs"
           run("gh", "api", refs, "-f", f"ref=refs/heads/{temporary}", "-f", f"sha={base}")
+          changes = [("additions", file) for file in additions] + [("deletions", file) for file in deletions]
+          batches = [changes[start : start + BATCH] for start in range(0, len(changes), BATCH)]
           try:
-              request = {
-                  "query": "mutation($input: CreateCommitOnBranchInput!) {"
-                  " createCommitOnBranch(input: $input) { commit { oid } } }",
-                  "variables": {
-                      "input": {
-                          "branch": {"repositoryNameWithOwner": repository, "branchName": temporary},
-                          "expectedHeadOid": base,
-                          "message": {"headline": TITLE},
-                          "fileChanges": {"additions": additions, "deletions": deletions},
-                      }
-                  },
-              }
-              reply = run("gh", "api", "graphql", "--input", "-", input=json.dumps(request).encode())
-              commit = json.loads(reply)["data"]["createCommitOnBranch"]["commit"]["oid"]
+              commit = base
+              for number, batch in enumerate(batches, 1):
+                  file_changes = {"additions": [], "deletions": []}
+                  for kind, file in batch:
+                      file_changes[kind].append(file)
+                  headline = TITLE if len(batches) == 1 else f"{TITLE} ({number}/{len(batches)})"
+                  request = {
+                      "query": "mutation($input: CreateCommitOnBranchInput!) {"
+                      " createCommitOnBranch(input: $input) { commit { oid } } }",
+                      "variables": {
+                          "input": {
+                              "branch": {"repositoryNameWithOwner": repository, "branchName": temporary},
+                              "expectedHeadOid": commit,
+                              "message": {"headline": headline},
+                              "fileChanges": file_changes,
+                          }
+                      },
+                  }
+                  reply = run("gh", "api", "graphql", "--input", "-", input=json.dumps(request).encode())
+                  commit = json.loads(reply)["data"]["createCommitOnBranch"]["commit"]["oid"]
               existing = json.loads(run("gh", "api", f"repos/{repository}/git/matching-refs/heads/{branch}"))
               if any(ref["ref"] == f"refs/heads/{branch}" for ref in existing):
                   run("gh", "api", "-X", "PATCH", f"{refs}/heads/{branch}", "-f", f"sha={commit}", "-F", "force=true")
