@@ -241,8 +241,9 @@ jobs:
                   print(f"::warning::Could not delete {temporary}; delete it by hand.")
           print(f"Committed {commit} to {branch}")
 
-          pulls = run("gh", "pr", "list", "--head", branch, "--base", base_branch, "--state", "open", "--json", "number")
-          if not json.loads(pulls):
+          # --head matches the branch name in forks too; only our own branch's PR counts.
+          pulls = run("gh", "pr", "list", "--head", branch, "--base", base_branch, "--state", "open", "--json", "isCrossRepository")
+          if all(pull["isCrossRepository"] for pull in json.loads(pulls)):
               names = ", ".join(f"`{target}`" for target in targets)
               body = f"Minimised corpus from the latest deep fuzz run of {names}.\n\n*Opened automatically by the fuzz CI job.*"
               run("gh", "pr", "create", "--base", base_branch, "--head", branch, "--title", TITLE, "--body", body)
