@@ -123,6 +123,10 @@ jobs:
     # A branch only: a run by hand on a tag has nothing to open a pull request into.
     if: success() && github.ref_type == 'branch' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
+    # One at a time for a branch: two would race to move the corpus branch and open its PR.
+    concurrency:
+      group: fuzz-corpus-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: write # the corpus branch
       pull-requests: write # the corpus PR
