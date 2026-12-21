@@ -81,11 +81,13 @@ jobs:
       - name: Fuzz lock file is current
         run: cargo +nightly metadata --locked --format-version 1 --manifest-path fuzz/Cargo.toml > /dev/null
 
+      # A key of its own for every run, so that every run saves what it found: a key that
+      # already exists is not saved again. restore-keys takes the newest.
       - name: Restore corpus cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: fuzz/corpus/${{ matrix.target }}
-          key: fuzz-corpus-${{ matrix.target }}-${{ github.sha }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: fuzz-corpus-${{ matrix.target }}-
 
       - name: Fuzz (smoke, 60 s) — PRs and pushes
