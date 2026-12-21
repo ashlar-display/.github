@@ -233,7 +233,12 @@ jobs:
               else:
                   run("gh", "api", refs, "-f", f"ref=refs/heads/{branch}", "-f", f"sha={commit}")
           finally:
-              run("gh", "api", "-X", "DELETE", f"{refs}/heads/{temporary}")
+              # A leftover branch is not worth losing the pull request over, nor hiding the
+              # error that brought us here.
+              try:
+                  run("gh", "api", "-X", "DELETE", f"{refs}/heads/{temporary}")
+              except subprocess.CalledProcessError:
+                  print(f"::warning::Could not delete {temporary}; delete it by hand.")
           print(f"Committed {commit} to {branch}")
 
           pulls = run("gh", "pr", "list", "--head", branch, "--base", base_branch, "--state", "open", "--json", "number")
