@@ -1,0 +1,237 @@
+name: Fuzz (shared)
+
+# Runs a crate's cargo-fuzz targets: a 60 s smoke run on pushes and pull requests, a one-hour
+# run on a schedule or by hand. After the long run the minimised corpus is committed to
+# ci/fuzz-corpus, signed, and offered as a pull request.
+#
+# The caller keeps its own triggers, and grants what the corpus job needs:
+#
+#   name: Fuzz
+#   on:
+#     push:
+#       branches: [main, develop]
+#     pull_request:
+#       branches: [develop]
+#     schedule:
+#       - cron: '0 2 * * 6'
+#     workflow_dispatch:
+#
+#   permissions: {}
+#
+#   jobs:
+#     fuzz:
+#       name: Fuzz
+#       permissions:
+#         contents: write # the corpus branch
+#         pull-requests: write # the corpus PR
+#       uses: ashlar-display/.github/.github/workflows/fuzz.yml@<commit> # vX.Y.Z
+#       with:
+#         targets: '["parse_edid", "capabilities_static"]'
+
+on:
+  workflow_call:
+    inputs:
+      targets:
+        description: The fuzz targets, as a JSON array of names.
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  fuzz:
+    name: Fuzz (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(inputs.targets) }}
+    env:
+      TARGET: ${{ matrix.target }}
+
+    steps:
+      # The name goes into paths, here and in the corpus job.
+      - name: Check the target name
+        run: |
+          [[ "$TARGET" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "::error::Not a fuzz target name: '$TARGET'"; exit 1; }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install nightly toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: nightly
+
+      # Not in install-action's checksum-verified manifests; a fixed version built
+      # from crates.io with its own lock file instead.
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked --version 0.13.2
+
+      # cargo fuzz has no --locked: check the fuzz crate's lock file is current first, so a
+      # stale one fails here instead of being rewritten on the runner.
+      - name: Fuzz lock file is current
+        run: cargo +nightly metadata --locked --format-version 1 --manifest-path fuzz/Cargo.toml > /dev/null
+
+      - name: Restore corpus cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.sha }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+
+      - name: Fuzz (smoke, 60 s) — PRs and pushes
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
+        run: cargo +nightly fuzz run "$TARGET" -- -max_total_time=60
+
+      - name: Fuzz (deep, 1 h) — scheduled and manual
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: cargo +nightly fuzz run "$TARGET" -- -max_total_time=3600
+
+      - name: Minimise corpus
+        if: success() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        run: cargo +nightly fuzz cmin "$TARGET"
+
+      - name: Upload corpus artifact
+        if: success() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-corpus-${{ matrix.target }}
+          path: fuzz/corpus/${{ matrix.target }}/
+          if-no-files-found: error
+
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}/
+
+  update-corpus:
+    name: Update corpus
+    needs: [fuzz]
+    if: success() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # the corpus branch
+      pull-requests: write # the corpus PR
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # the commit is made through the API
+
+      - name: Download all corpus artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: fuzz-corpus-*
+          path: ${{ runner.temp }}/corpus
+          merge-multiple: false
+
+      # Each target's directory is replaced, not added to, so that what cmin dropped goes.
+      - name: Replace the corpus
+        env:
+          TARGETS: ${{ inputs.targets }}
+          DOWNLOADS: ${{ runner.temp }}/corpus
+        run: |
+          python3 -I - <<'EOF'
+          import json, os, shutil, sys
+
+          targets = json.loads(os.environ["TARGETS"])
+          downloads = os.environ["DOWNLOADS"]
+          sources = {}
+          for target in targets:
+              source = os.path.join(downloads, f"fuzz-corpus-{target}")
+              # download-artifact makes no directory per artifact when there is only one.
+              if len(targets) == 1 and not os.path.isdir(source):
+                  source = downloads
+              # Checked before anything is removed.
+              if not os.path.isdir(source) or not os.listdir(source):
+                  sys.exit(f"::error::No corpus downloaded for {target}")
+              sources[target] = source
+          for target, source in sources.items():
+              destination = os.path.join("fuzz", "corpus", target)
+              shutil.rmtree(destination, ignore_errors=True)
+              shutil.copytree(source, destination)
+          EOF
+
+      # One createCommitOnBranch request carries every file and GitHub signs the commit.
+      # (create-pull-request signs by uploading each file with a request of its own, more
+      # than the token's hourly limit for a corpus.) The commit is made on a temporary
+      # branch and ci/fuzz-corpus then moved to it: resetting ci/fuzz-corpus itself would
+      # close its open pull request.
+      - name: Commit the corpus and open the PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGETS: ${{ inputs.targets }}
+        run: |
+          python3 -I - <<'EOF'
+          import base64, json, os, subprocess, sys
+
+          BRANCH = "ci/fuzz-corpus"
+          TITLE = "ci: update fuzz corpus after deep run"
+          repository = os.environ["GITHUB_REPOSITORY"]
+          base_branch = os.environ["GITHUB_REF_NAME"]
+          temporary = f"{BRANCH}-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
+          targets = json.loads(os.environ["TARGETS"])
+
+
+          def run(*command, input=None):
+              return subprocess.run(command, input=input, check=True, stdout=subprocess.PIPE).stdout.decode()
+
+
+          paths = [f"fuzz/corpus/{target}" for target in targets]
+          run("git", "add", "--all", "--", *paths)
+          fields = run("git", "diff", "--cached", "--name-status", "--no-renames", "-z").split("\0")[:-1]
+          additions, deletions = [], []
+          for status, path in zip(fields[::2], fields[1::2]):
+              if status == "D":
+                  deletions.append({"path": path})
+              else:
+                  with open(path, "rb") as file:
+                      contents = base64.b64encode(file.read()).decode()
+                  additions.append({"path": path, "contents": contents})
+          if not additions and not deletions:
+              print("The corpus is unchanged.")
+              sys.exit()
+          print(f"{len(additions)} files added or changed, {len(deletions)} removed")
+
+          base = run("git", "rev-parse", "HEAD").strip()
+          refs = f"repos/{repository}/git/refs"
+          run("gh", "api", refs, "-f", f"ref=refs/heads/{temporary}", "-f", f"sha={base}")
+          try:
+              request = {
+                  "query": "mutation($input: CreateCommitOnBranchInput!) {"
+                  " createCommitOnBranch(input: $input) { commit { oid } } }",
+                  "variables": {
+                      "input": {
+                          "branch": {"repositoryNameWithOwner": repository, "branchName": temporary},
+                          "expectedHeadOid": base,
+                          "message": {"headline": TITLE},
+                          "fileChanges": {"additions": additions, "deletions": deletions},
+                      }
+                  },
+              }
+              reply = run("gh", "api", "graphql", "--input", "-", input=json.dumps(request).encode())
+              commit = json.loads(reply)["data"]["createCommitOnBranch"]["commit"]["oid"]
+              existing = json.loads(run("gh", "api", f"repos/{repository}/git/matching-refs/heads/{BRANCH}"))
+              if any(ref["ref"] == f"refs/heads/{BRANCH}" for ref in existing):
+                  run("gh", "api", "-X", "PATCH", f"{refs}/heads/{BRANCH}", "-f", f"sha={commit}", "-F", "force=true")
+              else:
+                  run("gh", "api", refs, "-f", f"ref=refs/heads/{BRANCH}", "-f", f"sha={commit}")
+          finally:
+              run("gh", "api", "-X", "DELETE", f"{refs}/heads/{temporary}")
+          print(f"Committed {commit} to {BRANCH}")
+
+          pulls = run("gh", "pr", "list", "--head", BRANCH, "--base", base_branch, "--state", "open", "--json", "number")
+          if not json.loads(pulls):
+              names = ", ".join(f"`{target}`" for target in targets)
+              body = f"Minimised corpus from the latest deep fuzz run of {names}.\n\n*Opened automatically by the fuzz CI job.*"
+              run("gh", "pr", "create", "--base", base_branch, "--head", BRANCH, "--title", TITLE, "--body", body)
+          EOF
