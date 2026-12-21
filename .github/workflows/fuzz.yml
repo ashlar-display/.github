@@ -181,7 +181,7 @@ jobs:
           TARGETS: ${{ inputs.targets }}
         run: |
           python3 -I - <<'EOF'
-          import base64, json, os, subprocess, sys
+          import base64, json, os, subprocess, sys, time
 
           TITLE = "ci: update fuzz corpus after deep run"
           BATCH = 500  # files added, changed or removed in one commit
@@ -194,16 +194,29 @@ jobs:
               return subprocess.run(command, input=input, check=True, stdout=subprocess.PIPE).stdout.decode()
 
 
+          # For calls that only read, which are safe to repeat: an hour of fuzzing should not
+          # be lost to one 503 from GitHub. Writes are not repeated, since one that failed
+          # may still have been applied.
+          def read(*command):
+              for wait in (5, 15):
+                  try:
+                      return run(*command)
+                  except subprocess.CalledProcessError:
+                      print(f"::warning::{' '.join(command[:3])} failed; trying again in {wait} s")
+                      time.sleep(wait)
+              return run(*command)
+
+
           # A run by hand on another branch gets a corpus branch of its own: its commit sits on
           # that branch, which must not reach the pull request into the default branch.
           branch = "ci/fuzz-corpus"
-          if base_branch != run("gh", "api", f"repos/{repository}", "--jq", ".default_branch").strip():
+          if base_branch != read("gh", "api", f"repos/{repository}", "--jq", ".default_branch").strip():
               branch = f"{branch}-on-{base_branch}"
           temporary = f"{branch}-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
 
 
           def open_pulls():
-              pulls = run("gh", "pr", "list", "--head", branch, "--base", base_branch, "--state", "open", "--json", "number,isCrossRepository")
+              pulls = read("gh", "pr", "list", "--head", branch, "--base", base_branch, "--state", "open", "--json", "number,isCrossRepository")
               # --head matches the branch name in forks too; only our own branch's PR counts.
               return [str(pull["number"]) for pull in json.loads(pulls) if not pull["isCrossRepository"]]
 
@@ -254,7 +267,7 @@ jobs:
                   }
                   reply = run("gh", "api", "graphql", "--input", "-", input=json.dumps(request).encode())
                   commit = json.loads(reply)["data"]["createCommitOnBranch"]["commit"]["oid"]
-              existing = json.loads(run("gh", "api", f"repos/{repository}/git/matching-refs/heads/{branch}"))
+              existing = json.loads(read("gh", "api", f"repos/{repository}/git/matching-refs/heads/{branch}"))
               if any(ref["ref"] == f"refs/heads/{branch}" for ref in existing):
                   run("gh", "api", "-X", "PATCH", f"{refs}/heads/{branch}", "-f", f"sha={commit}", "-F", "force=true")
               else:
