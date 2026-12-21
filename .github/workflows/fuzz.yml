@@ -193,6 +193,13 @@ jobs:
               branch = f"{branch}-on-{base_branch}"
           temporary = f"{branch}-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
 
+
+          def open_pulls():
+              pulls = run("gh", "pr", "list", "--head", branch, "--base", base_branch, "--state", "open", "--json", "number,isCrossRepository")
+              # --head matches the branch name in forks too; only our own branch's PR counts.
+              return [str(pull["number"]) for pull in json.loads(pulls) if not pull["isCrossRepository"]]
+
+
           paths = [f"fuzz/corpus/{target}" for target in targets]
           run("git", "add", "--all", "--", *paths)
           fields = run("git", "diff", "--cached", "--name-status", "--no-renames", "-z").split("\0")[:-1]
@@ -206,6 +213,10 @@ jobs:
                   additions.append({"path": path, "contents": contents})
           if not additions and not deletions:
               print("The corpus is unchanged.")
+              # A PR still open offers an older run's corpus.
+              for number in open_pulls():
+                  run("gh", "pr", "close", number, "--comment", f"Closed: the latest deep fuzz run's corpus is the one already on `{base_branch}`.")
+                  print(f"Closed the outdated pull request #{number}")
               sys.exit()
           print(f"{len(additions)} files added or changed, {len(deletions)} removed")
 
@@ -241,9 +252,7 @@ jobs:
                   print(f"::warning::Could not delete {temporary}; delete it by hand.")
           print(f"Committed {commit} to {branch}")
 
-          # --head matches the branch name in forks too; only our own branch's PR counts.
-          pulls = run("gh", "pr", "list", "--head", branch, "--base", base_branch, "--state", "open", "--json", "isCrossRepository")
-          if all(pull["isCrossRepository"] for pull in json.loads(pulls)):
+          if not open_pulls():
               names = ", ".join(f"`{target}`" for target in targets)
               body = f"Minimised corpus from the latest deep fuzz run of {names}.\n\n*Opened automatically by the fuzz CI job.*"
               run("gh", "pr", "create", "--base", base_branch, "--head", branch, "--title", TITLE, "--body", body)
