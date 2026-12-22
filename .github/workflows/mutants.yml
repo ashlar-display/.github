@@ -1,0 +1,332 @@
+name: Mutants (shared)
+
+# Mutation testing with cargo-mutants. On a pull request only the mutants in its changed
+# lines are tested, and a miss fails the check. On a schedule or by hand every mutant is
+# tested, and on the default branch the misses are kept in one issue labelled `mutants`,
+# closed again by the next clean run.
+#
+# A crate with code behind features gets one run per feature set, the most complete build
+# first. A mutant missed in the first run is reported unless a run caught it. One missed
+# only in later runs is also excused when it is unviable elsewhere: a build that does not
+# compile the code misses every mutant of it.
+#
+# A mutant that no test can catch is excluded in the crate's .cargo/mutants.toml
+# (exclude_re), with its reason. A pull request can exclude its own misses that way, or with
+# mutants::skip or by changing the caller's features: the run warns, and review is the
+# control.
+#
+# The caller keeps its own triggers, with no path filter, since its check is required:
+#
+#   name: Mutants
+#   on:
+#     pull_request:
+#       branches: [develop]
+#     schedule:
+#       - cron: '0 3 * * 6'
+#     workflow_dispatch:
+#
+#   permissions: {}
+#
+#   jobs:
+#     mutants:
+#       name: Mutants
+#       permissions:
+#         contents: read
+#         issues: write # the mutants issue
+#       uses: ashlar-display/.github/.github/workflows/mutants.yml@<commit> # vX.Y.Z
+#       with:
+#         features: '["--features std", "--no-default-features"]'
+#
+# The check to require is "Mutants / Result". A run by hand or on a schedule passes with
+# misses: the issue reports them.
+
+on:
+  workflow_call:
+    inputs:
+      features:
+        description: The feature sets, as a JSON array of cargo arguments, one run each, the most complete first.
+        required: false
+        default: '["--all-features"]'
+        type: string
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  mutants:
+    name: Test (${{ matrix.features }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        features: ${{ fromJSON(inputs.features) }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # A pull request is checked out as its merge commit; the first parent, the base,
+          # is what the diff is taken against.
+          fetch-depth: 2
+
+      - name: Install stable toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+
+      - name: Install cargo-mutants
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with:
+          tool: cargo-mutants@27.1.0
+          fallback: none
+
+      - name: Test the mutants
+        env:
+          FEATURES: ${{ matrix.features }}
+          EVENT: ${{ github.event_name }}
+          INDEX: ${{ strategy.job-index }}
+        run: |
+          set -euo pipefail
+          read -r -a args <<<"$FEATURES"
+          if [ "$EVENT" = pull_request ]; then
+            # Rust files only, always as text: a `-diff` attribute would otherwise hide a
+            # file's changes, and other files' raw bytes are not for cargo mutants to read.
+            git diff --text --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ \
+              HEAD^1 HEAD -- '*.rs' > "$RUNNER_TEMP/pr.diff"
+            args+=(--in-diff "$RUNNER_TEMP/pr.diff")
+
+            # A pull request can excuse its own misses; say so, once, where review sees it.
+            if [ "$INDEX" = 0 ]; then
+              settings=$(git diff --name-only HEAD^1 HEAD -- .cargo/mutants.toml .github/workflows/mutants.yml)
+              if [ -n "$settings" ] || grep -q '^+.*mutants::skip' "$RUNNER_TEMP/pr.diff"; then
+                echo "::warning::This pull request changes what mutation testing checks (.cargo/mutants.toml, the caller, or mutants::skip); review that."
+              fi
+            fi
+          fi
+
+          # 2 is a miss and 3 a timeout: the result job decides about those. Anything else
+          # but 0 (a failing baseline, a bad argument) fails here.
+          status=0
+          cargo mutants "${args[@]}" -j 2 --output "$RUNNER_TEMP" --cargo-arg=--locked || status=$?
+          case "$status" in
+            0 | 2 | 3) ;;
+            *) exit "$status" ;;
+          esac
+
+          mkdir "$RUNNER_TEMP/report"
+          outcomes="$RUNNER_TEMP/mutants.out/outcomes.json"
+          if [ -f "$outcomes" ]; then
+            cp "$outcomes" "$RUNNER_TEMP/report/outcomes-$INDEX.json"
+          else
+            # A diff with nothing to mutate writes no outcomes, and so does a crate with
+            # nothing to mutate; off a pull request only the second is expected.
+            [ "$status" -eq 0 ] || { echo "::error::cargo mutants wrote no outcomes"; exit 1; }
+            if [ "$EVENT" != pull_request ]; then
+              mutants=$(cargo mutants --list "${args[@]}")
+              [ -z "$mutants" ] || { echo "::error::cargo mutants wrote no outcomes"; exit 1; }
+            fi
+            echo '{"outcomes": []}' > "$RUNNER_TEMP/report/outcomes-$INDEX.json"
+          fi
+
+      - name: Upload the outcomes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-outcomes-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/report/
+          if-no-files-found: error
+
+  # The required check. It runs, and fails, when a run above failed: a skipped required
+  # check would count as passed.
+  result:
+    name: Result
+    needs: [mutants]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Every run finished
+        env:
+          MUTANTS: ${{ needs.mutants.result }}
+        run: |
+          [ "$MUTANTS" = success ] || { echo "::error::A mutation run did not finish: $MUTANTS"; exit 1; }
+
+      - name: Download the outcomes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: mutants-outcomes-*
+          path: ${{ runner.temp }}/outcomes
+          merge-multiple: true
+
+      - name: Report the missed mutants
+        env:
+          FEATURES: ${{ inputs.features }}
+          EVENT: ${{ github.event_name }}
+          OUTCOMES: ${{ runner.temp }}/outcomes
+          REPORT: ${{ runner.temp }}/report.md
+        run: |
+          python3 -I - <<'EOF'
+          import json, os, pathlib, sys
+
+          features = json.loads(os.environ["FEATURES"])
+          files = list(pathlib.Path(os.environ["OUTCOMES"]).glob("outcomes-*.json"))
+          if len(files) != len(features):
+              sys.exit(f"::error::{len(features)} runs, but {len(files)} outcomes")
+
+          missed, missed_first, caught, unviable = {}, set(), set(), set()
+          for index in range(len(features)):
+              file = pathlib.Path(os.environ["OUTCOMES"], f"outcomes-{index}.json")
+              for outcome in json.loads(file.read_text())["outcomes"]:
+                  if outcome["scenario"] == "Baseline":
+                      continue
+                  mutant = outcome["scenario"]["Mutant"]
+                  if outcome["summary"] == "MissedMutant":
+                      missed[mutant["name"]] = mutant
+                      if index == 0:
+                          missed_first.add(mutant["name"])
+                  elif outcome["summary"] in ("CaughtMutant", "Timeout"):
+                      caught.add(mutant["name"])
+                  elif outcome["summary"] == "Unviable":
+                      unviable.add(mutant["name"])
+
+          # A miss in the first, most complete build stands unless a run caught it: a
+          # replacement can fail to compile in a smaller build (no std, no alloc) whose code
+          # it is all the same. A miss seen only in later builds is taken to be of code they
+          # do not compile when the mutant is unviable elsewhere.
+          misses = sorted(
+              (
+                  mutant
+                  for name, mutant in missed.items()
+                  if name not in caught and (name in missed_first or name not in unviable)
+              ),
+              key=lambda m: (m["file"], m["span"]["start"]["line"], m["name"]),
+          )
+
+          if misses:
+              names = "\n".join(mutant["name"] for mutant in misses)
+              report = f"{len(misses)} mutants that no test catches:\n\n````\n{names}\n````\n"
+          else:
+              report = ""
+          pathlib.Path(os.environ["REPORT"]).write_text(report)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write(report or "No missed mutants.\n")
+
+
+          def escape(text):
+              return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+          if misses and os.environ["EVENT"] == "pull_request":
+              for mutant in misses:
+                  line = mutant["span"]["start"]["line"]
+                  print(f"::error file={mutant['file']},line={line}::Missed mutant: {escape(mutant['name'])}")
+              sys.exit(1)
+          EOF
+
+      - name: Upload the report
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-report
+          path: ${{ runner.temp }}/report.md
+          if-no-files-found: error
+
+  # Only for the default branch: a run by hand elsewhere says nothing about what the issue
+  # tracks. It runs none of the crate's code.
+  issue:
+    name: Issue
+    needs: [result]
+    if: always() && github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write # the mutants issue
+    # One at a time, so that two runs cannot both open the issue.
+    concurrency:
+      group: mutants-issue
+      cancel-in-progress: false
+    steps:
+      - name: Download the report
+        if: needs.result.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mutants-report
+          path: ${{ runner.temp }}/report
+
+      - name: Update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.result.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          open_issue=$(gh issue list --label mutants --state open --json number --jq '.[0].number // empty')
+          body="$RUNNER_TEMP/body.md"
+
+          # A missing report is not a clean run.
+          if [ "$RESULT" = success ] && [ ! -f "$RUNNER_TEMP/report/report.md" ]; then
+            echo "::error::The run passed, but there is no report"
+            exit 1
+          fi
+          if [ "$RESULT" = success ] && [ ! -s "$RUNNER_TEMP/report/report.md" ]; then
+            if [ -n "$open_issue" ]; then
+              gh issue close "$open_issue" --comment "No missed mutants in [the latest run]($RUN_URL)."
+            fi
+            exit 0
+          fi
+
+          gh label create mutants --color FBCA04 --description "Reported by mutation testing" --force
+          if [ "$RESULT" != success ]; then
+            # Without this a run that stopped would look like a clean one. The description
+            # of an open issue keeps the last misses known.
+            message="Mutation testing [failed]($RUN_URL) before reporting. The run's log says why."
+            if [ -n "$open_issue" ]; then
+              gh issue comment "$open_issue" --body "$message"
+            else
+              gh issue create --title "Mutation testing: missed mutants" --label mutants --body "$message"
+            fi
+            exit 0
+          fi
+
+          {
+            printf 'Found by the full mutation run ([run](%s)).\n\n' "$RUN_URL"
+            # GitHub takes at most 65536 characters; a cut list is closed again.
+            if [ "$(wc -c < "$RUNNER_TEMP/report/report.md")" -gt 60000 ]; then
+              head -c 60000 "$RUNNER_TEMP/report/report.md"
+              # shellcheck disable=SC2016 # the backticks are a Markdown code fence
+              printf '\n````\n\nThe list is cut; the run summary has all of it.\n'
+            else
+              cat "$RUNNER_TEMP/report/report.md"
+            fi
+            # shellcheck disable=SC2016 # the backticks are Markdown
+            printf '\nAdd a test for each, or exclude one that no test can catch in `.cargo/mutants.toml`, with its reason.\n'
+          } > "$body"
+          if [ -n "$open_issue" ]; then
+            gh issue edit "$open_issue" --body-file "$body"
+            gh issue comment "$open_issue" --body "Still missed in [the latest run]($RUN_URL); the description is updated."
+          else
+            gh issue create --title "Mutation testing: missed mutants" --label mutants --body-file "$body"
+          fi
+
+      # A failure in this job would leave the issue looking unchanged.
+      - name: Report a failure to report
+        if: failure() || cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          message="Mutation testing [failed]($RUN_URL) while updating this issue: it may be out of date. The run's log says why."
+          open_issue=$(gh issue list --label mutants --state open --json number --jq '.[0].number // empty')
+          gh label create mutants --color FBCA04 --description "Reported by mutation testing" --force
+          if [ -n "$open_issue" ]; then
+            gh issue comment "$open_issue" --body "$message"
+          else
+            gh issue create --title "Mutation testing: missed mutants" --label mutants --body "$message"
+          fi
