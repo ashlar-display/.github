@@ -596,29 +596,47 @@ jobs:
           done <<< "$TRACKED"
           echo "locks=${LOCKS# }" >> "$GITHUB_OUTPUT"
 
-      - name: Configure git
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-
-      - name: Commit and push release branch
+      # The release commit is made through the API: GitHub signs it, which a commit made on
+      # the runner and pushed is not (and the branch rules can require signed commits).
+      # Its files are the few this job changed, in one request.
+      - name: Commit the release to a branch
         env:
+          GH_TOKEN: ${{ github.token }}
           NEW: ${{ steps.version.outputs.new }}
           NESTED_LOCKS: ${{ steps.nested.outputs.locks }}
-          TOKEN: ${{ github.token }}
         run: |
-          git checkout -b "release/v${NEW}"
+          BRANCH="release/v${NEW}"
+          BASE=$(git rev-parse HEAD)
+          additions='[]'
           # shellcheck disable=SC2086 # NESTED_LOCKS is a whitespace-separated list
-          git add Cargo.toml Cargo.lock $NESTED_LOCKS CHANGELOG.md
-          git commit -m "Release v${NEW}"
-          # The token for this push alone, as actions/checkout would set it, but through
-          # git's environment: not in .git/config, not on a command line.
-          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
-          echo "::add-mask::${AUTH}"
-          GIT_CONFIG_COUNT=1 \
-            GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" \
-            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${AUTH}" \
-            git push origin "release/v${NEW}"
+          for file in Cargo.toml Cargo.lock $NESTED_LOCKS CHANGELOG.md; do
+            base64 -w0 "$file" > "${RUNNER_TEMP}/contents.b64"
+            additions=$(jq -c --arg path "$file" --rawfile contents "${RUNNER_TEMP}/contents.b64" \
+              '. + [{path: $path, contents: $contents}]' <<< "$additions")
+          done
+          gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f "ref=refs/heads/${BRANCH}" -f "sha=${BASE}" --silent
+          # What goes wrong from here leaves no branch behind: the next run could not
+          # create it again.
+          discard() {
+            echo "::error::$1"
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/${BRANCH}" --silent ||
+              echo "::warning::Could not remove ${BRANCH}; delete it before running Release Prep again."
+            exit 1
+          }
+          REPLY=$(jq -c --arg repo "$GITHUB_REPOSITORY" --arg branch "$BRANCH" --arg base "$BASE" --arg headline "Release v${NEW}" '{
+              query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
+              variables: {input: {
+                branch: {repositoryNameWithOwner: $repo, branchName: $branch},
+                expectedHeadOid: $base,
+                message: {headline: $headline},
+                fileChanges: {additions: .}
+              }}
+            }' <<< "$additions" | gh api graphql --input -) || discard "GitHub did not accept the release commit."
+          COMMIT=$(jq -r '.data.createCommitOnBranch.commit.oid' <<< "$REPLY")
+          VERIFIED=$(gh api "repos/${GITHUB_REPOSITORY}/git/commits/${COMMIT}" --jq .verification.verified) ||
+            discard "Could not read the release commit ${COMMIT}."
+          [ "$VERIFIED" = true ] || discard "The release commit ${COMMIT} is not signed."
+          echo "Committed ${COMMIT} to ${BRANCH}"
 
       - name: Open pull request
         env:
