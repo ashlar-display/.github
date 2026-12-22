@@ -11,9 +11,17 @@ name: Mutants (shared)
 # compile the code misses every mutant of it.
 #
 # A mutant that no test can catch is excluded in the crate's .cargo/mutants.toml
-# (exclude_re), with its reason. A pull request can exclude its own misses that way, or with
-# mutants::skip or by changing the caller's features: the run warns, and review is the
-# control.
+# (exclude_re), with its reason. A pattern also matches mutants written later, so the crate
+# lists what its config excludes in .cargo/mutants-excluded.txt, one mutant a line without
+# the line and column, and the run fails when the config excludes anything else or anything
+# less. To write the list:
+#
+#   comm -23 <(cargo mutants --list --no-config | LC_ALL=C sort) \
+#     <(cargo mutants --list | LC_ALL=C sort) |
+#     sed -E 's/^([^:]+):[0-9]+:[0-9]+: /\1: /' | LC_ALL=C sort > .cargo/mutants-excluded.txt
+#
+# A pull request can excuse its own misses in those two files, with mutants::skip or by
+# changing the caller's features: the run warns, and review is the control.
 #
 # The caller keeps its own triggers, with no path filter, since its check is required:
 #
@@ -86,6 +94,28 @@ jobs:
           tool: cargo-mutants@27.1.0
           fallback: none
 
+      # Once: the list comes from the source, so the feature sets share it.
+      - name: Check the excluded mutants
+        if: strategy.job-index == 0
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          set -euo pipefail
+          read -r -a args <<<"$FEATURES"
+          cargo mutants "${args[@]}" --list --no-config --cargo-arg=--locked | LC_ALL=C sort > "$RUNNER_TEMP/all.txt"
+          cargo mutants "${args[@]}" --list --cargo-arg=--locked | LC_ALL=C sort > "$RUNNER_TEMP/tested.txt"
+          # Line and column go, so that moved code changes nothing; a second mutant of the
+          # same kind in a function then shows as a second, equal line.
+          LC_ALL=C comm -23 "$RUNNER_TEMP/all.txt" "$RUNNER_TEMP/tested.txt" |
+            sed -E 's/^([^:]+):[0-9]+:[0-9]+: /\1: /' | LC_ALL=C sort > "$RUNNER_TEMP/excluded.txt"
+
+          list=.cargo/mutants-excluded.txt
+          [ -f "$list" ] || list=/dev/null
+          if ! diff -u "$list" "$RUNNER_TEMP/excluded.txt"; then
+            echo "::error::The mutants excluded differ from .cargo/mutants-excluded.txt: '-' is listed but not excluded, '+' is excluded but not listed."
+            exit 1
+          fi
+
       - name: Test the mutants
         env:
           FEATURES: ${{ matrix.features }}
@@ -103,9 +133,10 @@ jobs:
 
             # A pull request can excuse its own misses; say so, once, where review sees it.
             if [ "$INDEX" = 0 ]; then
-              settings=$(git diff --name-only HEAD^1 HEAD -- .cargo/mutants.toml .github/workflows/mutants.yml)
+              settings=$(git diff --name-only HEAD^1 HEAD -- \
+                .cargo/mutants.toml .cargo/mutants-excluded.txt .github/workflows/mutants.yml)
               if [ -n "$settings" ] || grep -q '^+.*mutants::skip' "$RUNNER_TEMP/pr.diff"; then
-                echo "::warning::This pull request changes what mutation testing checks (.cargo/mutants.toml, the caller, or mutants::skip); review that."
+                echo "::warning::This pull request changes what mutation testing checks (.cargo/mutants.toml, its excluded list, the caller, or mutants::skip); review that."
               fi
             fi
           fi
