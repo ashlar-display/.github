@@ -28,9 +28,9 @@ variable "required_checks" {
 }
 
 variable "require_signed_commits" {
-  description = "Whether main and develop require signed commits. Off until the release workflows commit through the API (stack board: Shared release workflows)."
+  description = "Whether main and develop require signed commits. On since the release workflows commit through the API; the pull request rule merges with merge commits, so every commit of a pull request must be signed too."
   type        = bool
-  default     = false
+  default     = true
   nullable    = false
 }
 
