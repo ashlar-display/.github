@@ -16,8 +16,8 @@ name: Mutants (shared)
 # the line and column, and the run fails when the config excludes anything else or anything
 # less. To write the list:
 #
-#   comm -23 <(cargo mutants --list --no-config | LC_ALL=C sort) \
-#     <(cargo mutants --list | LC_ALL=C sort) |
+#   comm -23 <(cargo mutants --list --colors=never --no-config | LC_ALL=C sort) \
+#     <(cargo mutants --list --colors=never | LC_ALL=C sort) |
 #     sed -E 's/^([^:]+):[0-9]+:[0-9]+: /\1: /' | LC_ALL=C sort > .cargo/mutants-excluded.txt
 #
 # A pull request can excuse its own misses in those two files, with mutants::skip or by
@@ -102,8 +102,10 @@ jobs:
         run: |
           set -euo pipefail
           read -r -a args <<<"$FEATURES"
-          cargo mutants "${args[@]}" --list --no-config --cargo-arg=--locked | LC_ALL=C sort > "$RUNNER_TEMP/all.txt"
-          cargo mutants "${args[@]}" --list --cargo-arg=--locked | LC_ALL=C sort > "$RUNNER_TEMP/tested.txt"
+          # CARGO_TERM_COLOR, set above, would colour the names even in a pipe.
+          list_args=("${args[@]}" --list --colors=never --cargo-arg=--locked)
+          cargo mutants "${list_args[@]}" --no-config | LC_ALL=C sort > "$RUNNER_TEMP/all.txt"
+          cargo mutants "${list_args[@]}" | LC_ALL=C sort > "$RUNNER_TEMP/tested.txt"
           # Line and column go, so that moved code changes nothing; a second mutant of the
           # same kind in a function then shows as a second, equal line.
           LC_ALL=C comm -23 "$RUNNER_TEMP/all.txt" "$RUNNER_TEMP/tested.txt" |
