@@ -1,1 +1,5 @@
+cartouche: no .github/workflows/coverage.yml on develop
+cartouche: no .github/workflows/fuzz.yml on develop
+cartouche: no .github/workflows/publish.yml on develop
 cartouche: no .github/workflows/release-prep.yml on develop
+cartouche: no .github/workflows/release-tag.yml on develop

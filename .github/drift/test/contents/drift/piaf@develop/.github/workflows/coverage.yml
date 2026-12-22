@@ -1,0 +1,8 @@
+name: Coverage
+
+on:
+  workflow_dispatch:
+
+jobs:
+  coverage:
+    uses: ashlar-display/.github/.github/actions/coverage@v1.3.0

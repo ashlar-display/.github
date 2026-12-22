@@ -8,7 +8,7 @@ run "valid" {
   command = plan
   variables {
     repositories = {
-      piaf   = { profile = "crate", description = "d", topics = [], required_checks = ["Test"] }
+      piaf   = { profile = "crate", description = "d", topics = [], required_checks = ["Test"], fuzz = true }
       site   = { profile = "site", description = "d", topics = [], homepage = "https://example.org" }
       github = { profile = "org-meta", description = "d", topics = [] }
     }
@@ -53,7 +53,7 @@ run "invalid" {
       typo  = { profile = "crates", description = "d", topics = [] }
       none  = { description = "d", topics = [] }
       short = { profile = "crate", topics = [] }
-      extra = { profile = "site", description = "d", topics = [], required_checks = [] }
+      extra = { profile = "site", description = "d", topics = [], required_checks = [], fuzz = true }
       both  = { profile = "crate", description = "d", topics = [] }
     }
     unmanaged = { both = "left out", elsewhere = "fine" }
@@ -64,8 +64,9 @@ run "invalid" {
       "none: profile null is not one of crate, org-meta, site",
       "short: description is missing",
       "extra: required_checks is not a setting of the site profile",
+      "extra: fuzz is not a setting of the site profile",
       "both: both managed and listed in unmanaged_repositories",
-    ]) && length(output.errors) == 5
+    ]) && length(output.errors) == 6
     error_message = "Got: ${jsonencode(output.errors)}"
   }
 }

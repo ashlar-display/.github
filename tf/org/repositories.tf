@@ -1,6 +1,7 @@
 # Every repository in the organization, with its profile. Adding a repository here creates
 # it with its profile's settings. Optional per repository: `homepage` (default: the
-# website) and, for crates, `required_checks`.
+# website) and, for crates, `required_checks` and `fuzz` (true where the crate has a fuzz
+# workflow: the settings check expects the file).
 locals {
   repositories = {
     ".github" = {
@@ -24,6 +25,7 @@ locals {
       profile     = "crate"
       description = "Encoding and decoding for HDMI InfoFrames"
       topics      = ["contributions-welcome", "hardware", "hdmi", "infoframes"]
+      fuzz        = true
     }
     concordance = {
       profile     = "crate"
@@ -34,6 +36,7 @@ locals {
       profile     = "crate"
       description = "culvert implements the HDMI 2.1 SCDC (Status and Control Data Channel) protocol"
       topics      = ["contributions-welcome", "embedded", "hdmi", "no-std"]
+      fuzz        = true
     }
     culvert-async = {
       profile     = "crate"
@@ -64,11 +67,13 @@ locals {
       profile     = "crate"
       description = "A simulated HDMI sink for testing with deterministic time, faults and conformance checks"
       topics      = ["contributions-welcome", "embedded", "hdmi", "no-std", "rust", "simulation", "testing"]
+      fuzz        = true
     }
     piaf = {
       profile     = "crate"
       description = "A Rust library for decoding binary capability data into a clean, typed model, specialized for EDID."
       topics      = ["contributions-welcome", "edid", "embedded", "hdmi", "no-std"]
+      fuzz        = true
     }
     plumbob = {
       profile     = "crate"

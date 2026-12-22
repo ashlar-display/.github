@@ -55,16 +55,38 @@ run "settings_check" {
     ])
     error_message = "Every crate's rulesets"
   }
+  # The workflows are expected on develop, calling the shared one pinned by commit: every
+  # crate has Release Prep, Release Tag and Publish; coverage everywhere but in ashlar (no
+  # Coverage check); fuzzing in the four crates marked `fuzz`.
   assert {
     condition = alltrue([for name in output.repositories.crate :
-      jsonencode(sort(keys(output.settings_check.repositories[name].files))) == jsonencode([".github/dependabot.yml", ".github/workflows/release-prep.yml"])
-      && output.settings_check.repositories[name].files[".github/workflows/release-prep.yml"].ref == "develop"
-      && can(regex(output.settings_check.repositories[name].files[".github/workflows/release-prep.yml"].pattern,
-      "    uses: ashlar-display/.github/.github/workflows/release-prep.yml@d8b24fbd26cdc4a9966ff9b94c7b7eab24e0ec02 # v1.0.0"))
-      && !can(regex(output.settings_check.repositories[name].files[".github/workflows/release-prep.yml"].pattern,
-      "    uses: ashlar-display/.github/.github/workflows/release-prep.yml@v1.0.0"))
+      jsonencode(sort(keys(output.settings_check.repositories[name].files))) == jsonencode(sort(concat(
+        [".github/dependabot.yml", ".github/workflows/release-prep.yml", ".github/workflows/release-tag.yml", ".github/workflows/publish.yml"],
+        name == "ashlar" ? [] : [".github/workflows/coverage.yml"],
+        contains(["cartouche", "culvert", "maquette", "piaf"], name) ? [".github/workflows/fuzz.yml"] : [],
+      )))
     ])
-    error_message = "Every crate's files: Dependabot's configuration, and a release-prep.yml on develop that calls the shared one, pinned by commit"
+    error_message = "Every crate's files: Dependabot's configuration and the workflows it calls"
+  }
+  assert {
+    condition = alltrue([for name in output.repositories.crate : alltrue([
+      for path, calls in {
+        ".github/workflows/release-prep.yml" = "ashlar-display/.github/.github/workflows/release-prep.yml"
+        ".github/workflows/release-tag.yml"  = "ashlar-display/.github/.github/workflows/release-tag.yml"
+        ".github/workflows/publish.yml"      = "ashlar-display/.github/.github/workflows/publish.yml"
+        ".github/workflows/coverage.yml"     = "ashlar-display/.github/.github/actions/coverage"
+        ".github/workflows/fuzz.yml"         = "ashlar-display/.github/.github/workflows/fuzz.yml"
+        } : (
+        !contains(keys(output.settings_check.repositories[name].files), path) ? true : (
+          output.settings_check.repositories[name].files[path].ref == "develop"
+          && can(regex(output.settings_check.repositories[name].files[path].pattern, "    uses: ${calls}@d8b24fbd26cdc4a9966ff9b94c7b7eab24e0ec02 # v1.0.0"))
+          && !can(regex(output.settings_check.repositories[name].files[path].pattern, "    uses: ${calls}@v1.0.0"))
+          && !can(regex(output.settings_check.repositories[name].files[path].pattern, "    uses: ${calls}@d8b24fb"))
+          && !can(regex(output.settings_check.repositories[name].files[path].pattern, "    uses: ./.github/workflows/${basename(path)}"))
+        )
+      )
+    ])])
+    error_message = "Every workflow file is on develop and has a line calling the shared one, pinned by a full commit hash"
   }
 
   # The website and this repository: not crates, branch protection only.

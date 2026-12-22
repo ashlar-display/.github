@@ -19,7 +19,7 @@ variable "unmanaged" {
 # nothing at all: the entry would match no module, or the key would be ignored.
 locals {
   profiles = {
-    crate      = { required = ["profile", "description", "topics"], optional = ["homepage", "required_checks"] }
+    crate      = { required = ["profile", "description", "topics"], optional = ["homepage", "required_checks", "fuzz"] }
     site       = { required = ["profile", "description", "topics"], optional = ["homepage"] }
     "org-meta" = { required = ["profile", "description", "topics"], optional = ["homepage"] }
   }
