@@ -5,12 +5,15 @@ name: Mutants (shared)
 # tested, and on the default branch the misses are kept in one issue labelled `mutants`,
 # closed again by the next clean run.
 #
-# A crate with code behind features gets one run per feature set. A mutant is reported when
-# some run missed it and no run caught it or found it unviable: a build that does not compile
-# the code, or has no test for it, misses what another settles.
+# A crate with code behind features gets one run per feature set, the most complete build
+# first. A mutant missed in the first run is reported unless a run caught it. One missed
+# only in later runs is also excused when it is unviable elsewhere: a build that does not
+# compile the code misses every mutant of it.
 #
 # A mutant that no test can catch is excluded in the crate's .cargo/mutants.toml
-# (exclude_re), with its reason.
+# (exclude_re), with its reason. A pull request can exclude its own misses that way, or with
+# mutants::skip or by changing the caller's features: the run warns, and review is the
+# control.
 #
 # The caller keeps its own triggers, with no path filter, since its check is required:
 #
@@ -41,7 +44,7 @@ on:
   workflow_call:
     inputs:
       features:
-        description: The feature sets, as a JSON array of cargo arguments, one run each.
+        description: The feature sets, as a JSON array of cargo arguments, one run each, the most complete first.
         required: false
         default: '["--all-features"]'
         type: string
@@ -92,8 +95,19 @@ jobs:
           set -euo pipefail
           read -r -a args <<<"$FEATURES"
           if [ "$EVENT" = pull_request ]; then
-            git diff HEAD^1 HEAD > "$RUNNER_TEMP/pr.diff"
+            # Rust files only, always as text: a `-diff` attribute would otherwise hide a
+            # file's changes, and other files' raw bytes are not for cargo mutants to read.
+            git diff --text --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ \
+              HEAD^1 HEAD -- '*.rs' > "$RUNNER_TEMP/pr.diff"
             args+=(--in-diff "$RUNNER_TEMP/pr.diff")
+
+            # A pull request can excuse its own misses; say so, once, where review sees it.
+            if [ "$INDEX" = 0 ]; then
+              settings=$(git diff --name-only HEAD^1 HEAD -- .cargo/mutants.toml .github/workflows/mutants.yml)
+              if [ -n "$settings" ] || grep -q '^+.*mutants::skip' "$RUNNER_TEMP/pr.diff"; then
+                echo "::warning::This pull request changes what mutation testing checks (.cargo/mutants.toml, the caller, or mutants::skip); review that."
+              fi
+            fi
           fi
 
           # 2 is a miss and 3 a timeout: the result job decides about those. Anything else
@@ -109,12 +123,15 @@ jobs:
           outcomes="$RUNNER_TEMP/mutants.out/outcomes.json"
           if [ -f "$outcomes" ]; then
             cp "$outcomes" "$RUNNER_TEMP/report/outcomes-$INDEX.json"
-          elif [ "$EVENT" = pull_request ] && [ "$status" -eq 0 ]; then
-            # A diff with nothing to mutate writes no outcomes.
-            echo '{"outcomes": []}' > "$RUNNER_TEMP/report/outcomes-$INDEX.json"
           else
-            echo "::error::cargo mutants wrote no outcomes"
-            exit 1
+            # A diff with nothing to mutate writes no outcomes, and so does a crate with
+            # nothing to mutate; off a pull request only the second is expected.
+            [ "$status" -eq 0 ] || { echo "::error::cargo mutants wrote no outcomes"; exit 1; }
+            if [ "$EVENT" != pull_request ]; then
+              mutants=$(cargo mutants --list "${args[@]}")
+              [ -z "$mutants" ] || { echo "::error::cargo mutants wrote no outcomes"; exit 1; }
+            fi
+            echo '{"outcomes": []}' > "$RUNNER_TEMP/report/outcomes-$INDEX.json"
           fi
 
       - name: Upload the outcomes
@@ -157,24 +174,36 @@ jobs:
           import json, os, pathlib, sys
 
           features = json.loads(os.environ["FEATURES"])
-          files = sorted(pathlib.Path(os.environ["OUTCOMES"]).glob("outcomes-*.json"))
+          files = list(pathlib.Path(os.environ["OUTCOMES"]).glob("outcomes-*.json"))
           if len(files) != len(features):
               sys.exit(f"::error::{len(features)} runs, but {len(files)} outcomes")
 
-          # Unviable settles a mutant too: only a build that compiles the code can find it
-          # so, and another build's miss is then of code it does not compile.
-          missed, settled = {}, set()
-          for file in files:
+          missed, missed_first, caught, unviable = {}, set(), set(), set()
+          for index in range(len(features)):
+              file = pathlib.Path(os.environ["OUTCOMES"], f"outcomes-{index}.json")
               for outcome in json.loads(file.read_text())["outcomes"]:
                   if outcome["scenario"] == "Baseline":
                       continue
                   mutant = outcome["scenario"]["Mutant"]
                   if outcome["summary"] == "MissedMutant":
                       missed[mutant["name"]] = mutant
-                  elif outcome["summary"] in ("CaughtMutant", "Timeout", "Unviable"):
-                      settled.add(mutant["name"])
+                      if index == 0:
+                          missed_first.add(mutant["name"])
+                  elif outcome["summary"] in ("CaughtMutant", "Timeout"):
+                      caught.add(mutant["name"])
+                  elif outcome["summary"] == "Unviable":
+                      unviable.add(mutant["name"])
+
+          # A miss in the first, most complete build stands unless a run caught it: a
+          # replacement can fail to compile in a smaller build (no std, no alloc) whose code
+          # it is all the same. A miss seen only in later builds is taken to be of code they
+          # do not compile when the mutant is unviable elsewhere.
           misses = sorted(
-              (mutant for name, mutant in missed.items() if name not in settled),
+              (
+                  mutant
+                  for name, mutant in missed.items()
+                  if name not in caught and (name in missed_first or name not in unviable)
+              ),
               key=lambda m: (m["file"], m["span"]["start"]["line"], m["name"]),
           )
 
@@ -239,6 +268,11 @@ jobs:
           open_issue=$(gh issue list --label mutants --state open --json number --jq '.[0].number // empty')
           body="$RUNNER_TEMP/body.md"
 
+          # A missing report is not a clean run.
+          if [ "$RESULT" = success ] && [ ! -f "$RUNNER_TEMP/report/report.md" ]; then
+            echo "::error::The run passed, but there is no report"
+            exit 1
+          fi
           if [ "$RESULT" = success ] && [ ! -s "$RUNNER_TEMP/report/report.md" ]; then
             if [ -n "$open_issue" ]; then
               gh issue close "$open_issue" --comment "No missed mutants in [the latest run]($RUN_URL)."
@@ -277,4 +311,22 @@ jobs:
             gh issue comment "$open_issue" --body "Still missed in [the latest run]($RUN_URL); the description is updated."
           else
             gh issue create --title "Mutation testing: missed mutants" --label mutants --body-file "$body"
+          fi
+
+      # A failure in this job would leave the issue looking unchanged.
+      - name: Report a failure to report
+        if: failure() || cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          message="Mutation testing [failed]($RUN_URL) while updating this issue: it may be out of date. The run's log says why."
+          open_issue=$(gh issue list --label mutants --state open --json number --jq '.[0].number // empty')
+          gh label create mutants --color FBCA04 --description "Reported by mutation testing" --force
+          if [ -n "$open_issue" ]; then
+            gh issue comment "$open_issue" --body "$message"
+          else
+            gh issue create --title "Mutation testing: missed mutants" --label mutants --body "$message"
           fi
