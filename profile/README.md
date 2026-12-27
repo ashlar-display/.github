@@ -1,10 +1,3 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)"
-          srcset="https://raw.githubusercontent.com/ashlar-display/.github/main/assets/logo/v1/ashlar-dark.svg">
-  <img src="https://raw.githubusercontent.com/ashlar-display/.github/main/assets/logo/v1/ashlar-light.svg"
-       alt="Ashlar logo" width="160">
-</picture>
-
 # Ashlar
 
 **A display connection stack in Rust — HDMI 2.1 first.**
