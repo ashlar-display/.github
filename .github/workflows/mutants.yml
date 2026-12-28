@@ -89,7 +89,7 @@ jobs:
           toolchain: stable
 
       - name: Install cargo-mutants
-        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-mutants@27.1.0
           fallback: none
@@ -144,9 +144,12 @@ jobs:
           fi
 
           # 2 is a miss and 3 a timeout: the result job decides about those. Anything else
-          # but 0 (a failing baseline, a bad argument) fails here.
+          # but 0 (a failing baseline, a bad argument) fails here. No annotations: one run
+          # warns for every mutant it alone misses, also those another run catches, and the
+          # result job annotates the real misses.
           status=0
-          cargo mutants "${args[@]}" -j 2 --output "$RUNNER_TEMP" --cargo-arg=--locked || status=$?
+          cargo mutants "${args[@]}" -j 2 --output "$RUNNER_TEMP" --cargo-arg=--locked \
+            --annotations none || status=$?
           case "$status" in
             0 | 2 | 3) ;;
             *) exit "$status" ;;
